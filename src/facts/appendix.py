@@ -250,7 +250,8 @@ def saved_pdf(db, root, url):
     return row[0], row[1], data
 
 
-def store_cells(store, rows, volume, chapter, *, table=None):
+def reviewed_cells(rows, chapter, *, table=None):
+    """Each cell of a fixed-position table as (locator, chapter reference, item value)."""
     agency, account, account_code = AGENCY, "Salaries and Expenses", ACCOUNT
     schedule, page, unit, field = SCHEDULE, 19, "millions of dollars", "millions_usd"
     if table is not None:
@@ -280,7 +281,7 @@ def store_cells(store, rows, volume, chapter, *, table=None):
                 value["title"] = f"{agency} · {account} · {row['label']} · {col}"
             chapter_ref = {"source_id": chapter[0], "capture_id": chapter[1], "url": CHAPTER,
                            "locator": {**locator, "pdf_page": page - 12}}
-            store.item(TOPIC, volume[0], volume[1], value, locator, additional_references=[chapter_ref])
+            yield locator, chapter_ref, value
 
 
 def run(root, collect=False, *, neighboring=False, house=False, senate=False):
@@ -298,6 +299,7 @@ def _process(root, collect, reader):
     with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as db:
         volume = saved_pdf(db, root, VOLUME)
         chapter = saved_pdf(db, root, CHAPTER)
+        saved = saved_cells(db, volume[0]) if volume else {}
     if not volume:
         raise ValueError("The saved FY2027 full Appendix capture is required")
     parsed = reader(volume[2], 6) if reader else parse_schedule(volume[2], 25)
@@ -319,11 +321,17 @@ def _process(root, collect, reader):
                 sid = store.source(TOPIC, CHAPTER, "FY2027 Budget Appendix · Legislative Branch", "2026-04-03", "budget-appendix")
                 cid = store.capture(sid, "direct_http", pdf, text, metadata, status)
                 chapter = (sid, cid, pdf)
-            if reader:
-                for table in parsed:
-                    store_cells(store, table["rows"], volume, chapter, table=table)
-            else:
-                store_cells(store, parsed, volume, chapter)
+            tables = [(t["rows"], t) for t in parsed] if reader else [(parsed, None)]
+            cells = [c for rows, table in tables for c in reviewed_cells(rows, chapter, table=table)]
+            # A cell saved at this locator by any command keeps its identity; --chapters may have saved it.
+            changed = [f"{loc['account_code']} row {loc['row']}, {loc['column']}: saved {saved[cell_key(loc)]}, "
+                       f"read {value['original_text']}" for loc, _, value in cells
+                       if saved.get(cell_key(loc), value["original_text"]) != value["original_text"]]
+            if changed:
+                raise ValueError("Saved cells differ from the schedule: " + "; ".join(changed[:5]))
+            for locator, chapter_ref, value in cells:
+                if cell_key(locator) not in saved:
+                    store.item(TOPIC, volume[0], volume[1], value, locator, additional_references=[chapter_ref])
     if reader:
         sources = [{"url": url, "capture_id": src[1], "source_id": src[0],
                     "sha256": hashlib.sha256(src[2]).hexdigest(), "pdf_page_offset": offset}
@@ -402,6 +410,26 @@ def schedule_cells(schedule, other, chapter, title):
             yield locator, reference, value
 
 
+def chapter_shortfall(whole, second):
+    """Why a chapter copy does not hold the pages the full volume prints for that chapter, if so.
+
+    A chapter opens on a page numbered at the foot and runs to the next such page.
+    """
+    numbers = second.page_numbers
+    if 0 not in second.openings:
+        return "it does not start at a chapter opening"
+    start = next((i for i in sorted(whole.openings) if whole.page_numbers[i] == numbers[0]), None)
+    if start is None:
+        return f"printed page {numbers[0]} does not open a chapter in the full volume"
+    end = next((i for i in sorted(whole.openings) if i > start), len(whole.page_numbers))
+    expected = whole.page_numbers[start:end]
+    if len(numbers) != len(expected) or any(a != b for a, b in zip(numbers, expected) if None not in (a, b)):
+        last = next((n for n in reversed(expected) if n is not None), None)
+        return (f"it has {len(numbers)} pages; the full volume prints {len(expected)} for this chapter, "
+                f"printed pages {expected[0]}–{last}")
+    return None
+
+
 def run_schedules(root, chapters, collect=False, *, account=None):
     """Read every schedule in the chosen chapters; save the cells both official copies agree on."""
     root = Path(root).resolve()
@@ -421,7 +449,8 @@ def _process_schedules(root, chapters, collect, account):
         copies = {c: saved_pdf(db, root, CHAPTER_URL.format(c)) for c in chapters}
         saved = saved_cells(db, volume[0])
     by_page, titles = defaultdict(list), set()
-    for schedule in appendix_scan.scan(volume[2]).schedules:
+    whole = appendix_scan.scan(volume[2])
+    for schedule in whole.schedules:
         by_page[schedule.segments[0]["printed_page"]].append(schedule)
         titles.add(schedule.key)
     saved_in, untitled = defaultdict(set), defaultdict(set)
@@ -450,6 +479,12 @@ def _process_schedules(root, chapters, collect, account):
             pdf = copy[2]
         entry["sha256"] = hashlib.sha256(pdf).hexdigest()
         second = appendix_scan.scan(pdf)
+        shortfall = chapter_shortfall(whole, second)
+        if shortfall:
+            # Schedules on an absent page would otherwise go unlisted, so compare nothing.
+            entry["status"] = "second copy incomplete: " + shortfall
+            downloads.pop(chapter, None)
+            continue
         others = {(s.key, s.segments[0]["printed_page"]): s for s in second.schedules}
         accounts, compared = set(), set()
         # Every page of the chapter's span, so a page whose number was not read still has its schedules listed.

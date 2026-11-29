@@ -85,10 +85,12 @@ class Schedule:
 class Scan:
     schedules: list
     printed_pages: set
+    page_numbers: list      # printed number of each PDF page, None where none is printed
+    openings: set           # indexes of pages numbered at the foot, as chapter openings are
 
 
 def _page_lines(page, index):
-    """Return (printed page, running heads, body lines) for one page."""
+    """Return (printed page, numbered at the foot, running heads, body lines) for one page."""
     raw = []
     for block in page.get_text("dict")["blocks"]:
         for line in block.get("lines", []):
@@ -100,11 +102,11 @@ def _page_lines(page, index):
             styled = [s for s in spans if s["text"].strip() not in ("[", "]")] or spans
             raw.append((x, y, line["bbox"], "".join(s["text"] for s in line["spans"]).strip(),
                         styled[0]["font"], max(s["size"] for s in styled), bool(styled[0]["flags"] & 16)))
-    printed, heads, panels = None, [], ([], [])
+    printed, footed, heads, panels = None, False, [], ([], [])
     for x, y, box, text, font, size, bold in raw:
         if y < FURNITURE_BOTTOM or y > FOOTER_TOP:
             if text.isdigit() and (x < 60 or x > 500):
-                printed = int(text)
+                printed, footed = int(text), y > FOOTER_TOP
             else:
                 heads.append(text)
             continue
@@ -125,19 +127,20 @@ def _page_lines(page, index):
             lines.append(current)
     for line in lines:
         line.tokens.sort(key=lambda t: t.x0)
-    return printed, heads, lines
+    return printed, footed, heads, lines
 
 
 def read_lines(document):
-    """Body lines in reading order, and the running heads of each page."""
-    lines, heads = [], {}
+    """Body lines in reading order, the running heads of each page, and (number, at the foot) per page."""
+    lines, heads, numbers = [], {}, []
     for index, page in enumerate(document):
-        printed, page_heads, page_lines = _page_lines(page, index)
+        printed, footed, page_heads, page_lines = _page_lines(page, index)
+        numbers.append((printed, footed))
         heads[index] = [h.removesuffix(CONTINUED) for h in page_heads]
         for line in page_lines:
             line.printed = printed
         lines.extend(page_lines)
-    return lines, heads
+    return lines, heads, numbers
 
 
 def _header(line):
@@ -381,7 +384,7 @@ def scan(pdf):
     and must not be saved.
     """
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
-        lines, heads = read_lines(document)
+        lines, heads, numbers = read_lines(document)
     headers = {i: _header(line) for i, line in enumerate(lines)}
     headers = {i: h for i, h in headers.items() if h}
     titles = {i: _title(lines, i) for i in headers}
@@ -451,7 +454,8 @@ def scan(pdf):
         table.close()
     for schedule in schedules:
         _finish(schedule)
-    return Scan(schedules, {line.printed for line in lines if line.printed is not None})
+    return Scan(schedules, {line.printed for line in lines if line.printed is not None},
+                [n for n, _ in numbers], {i for i, (_, footed) in enumerate(numbers) if footed})
 
 
 def _finish(schedule):
