@@ -1,13 +1,15 @@
 """Direct capture: per-host pacing, bounded retries and eligibility. No real network or sleeping."""
+import contextlib
 import json
 import sqlite3
 import threading
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
 from facts import core
-from facts.core import HostPacer, Store, capture_plan, capture_sources, plan_summary, retrieve
+from facts.core import HostLimited, HostPacer, Store, capture_plan, capture_sources, plan_summary, retrieve
 
 
 class Clock:
@@ -29,17 +31,20 @@ def catalog(tmp_path, *urls):
 
 
 def script(monkeypatch, outcomes):
-    """Replace retrieve with per-URL scripted outcomes; the last outcome repeats."""
+    """Replace retrieve with per-URL scripted outcomes, paced like one hop; the last outcome repeats."""
     calls = []
     def fake(url, pace=None):
-        calls.append(url)
-        queue = outcomes[url]
-        outcome = queue.pop(0) if len(queue) > 1 else queue[0]
-        if isinstance(outcome, Exception):
-            raise outcome
-        status, headers = outcome if isinstance(outcome, tuple) else (outcome, {})
-        metadata = {"url": url, "mime": "text/html", "status": status, **headers}
-        return f"body {status}".encode(), "readable " * 40 if status < 400 else "", metadata, status
+        with pace(urlsplit(url).hostname) if pace else contextlib.nullcontext() as report:
+            calls.append(url)
+            queue = outcomes[url]
+            outcome = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            status, headers = outcome if isinstance(outcome, tuple) else (outcome, {})
+            if report:
+                report(status, headers.get("retry_after"))
+            metadata = {"url": url, "mime": "text/html", "status": status, **headers}
+            return f"body {status}".encode(), "readable " * 40 if status < 400 else "", metadata, status
     monkeypatch.setattr(core, "retrieve", fake)
     return calls
 
@@ -96,7 +101,6 @@ def test_retrieve_paces_every_hop_keeps_pinning_and_reports_retry_after(monkeypa
         assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
         return client(**kwargs, transport=httpx.MockTransport(handler))
     monkeypatch.setattr("facts.core.httpx.Client", make_client)
-    import contextlib
     @contextlib.contextmanager
     def pace(host):
         paced.append(host); yield
@@ -124,10 +128,6 @@ def test_rate_limited_response_is_retried_within_the_run_after_retry_after(tmp_p
     store, (sid,) = catalog(tmp_path, url)
     calls = script(monkeypatch, {url: [(429, {"retry_after": "7"}), 200]})
     clock = Clock()
-    def paced(target, pace=None, inner=core.retrieve):
-        with pace("news.example"):
-            return inner(target)
-    monkeypatch.setattr(core, "retrieve", paced)
     capture_sources(store, pacer=clock.pacer(delay=1.0))
     assert calls == [url, url] and clock.sleeps == [7.0]
     assert [(r["status"], r["state"]) for r in store.db.execute("SELECT status,state FROM captures")] == [(200, "succeeded")]
@@ -261,3 +261,80 @@ def test_capture_dry_run_reads_without_writing(tmp_path, monkeypatch, capsys):
     cli.main()
     assert json.loads(capsys.readouterr().out) == {"topic": "all", "limit": 1, "selected": 1, "reasons": {"new": 1}, "beyond_limit": 1, "skipped": {}}
     assert path.read_bytes() == before and not (tmp_path / "storage/locks").exists()
+
+
+def limited_site(monkeypatch, retry_after):
+    monkeypatch.setattr("socket.getaddrinfo", lambda host, port, **k: [(2, 1, 6, "", ("93.184.216.34", port))])
+    client = httpx.Client
+    respond = lambda request: httpx.Response(429, text="slow down", headers={"retry-after": retry_after})
+    monkeypatch.setattr("facts.core.httpx.Client", lambda **kwargs: client(**kwargs, transport=httpx.MockTransport(respond)))
+
+
+def test_retry_after_holds_the_host_before_its_slot_is_released(monkeypatch):
+    """A request already queued on the host must see the cooldown, with no help from the caller."""
+    limited_site(monkeypatch, "12")
+    clock = Clock(); pacer = clock.pacer(delay=1.0)
+    assert retrieve("https://public.example/a", pace=pacer)[3] == 429
+    with pacer("public.example"):
+        assert clock.now == 12.0
+    with pacer("other.example"):
+        assert clock.now == 12.0
+
+
+def test_cooldown_longer_than_the_run_waits_turns_queued_requests_away(monkeypatch):
+    limited_site(monkeypatch, "3600")
+    clock = Clock(); pacer = clock.pacer(delay=1.0)
+    assert retrieve("https://public.example/a", pace=pacer)[3] == 429
+    with pytest.raises(HostLimited):
+        retrieve("https://public.example/b", pace=pacer)
+    assert clock.sleeps == []
+
+
+def test_long_cooldown_defers_the_host_in_this_run_and_the_next(tmp_path, monkeypatch):
+    first, second, other = "https://busy.example/a", "https://busy.example/b", "https://else.example/c"
+    store, ids = catalog(tmp_path, first, second, other)
+    calls = script(monkeypatch, {first: [(503, {"retry_after": "3600"}), 200], second: [200], other: [200]})
+    clock = Clock()
+    capture_sources(store, workers=1, pacer=clock.pacer(delay=0))
+    assert calls == [first, other] and clock.sleeps == []  # The second source is not requested or charged.
+    assert [(data["status"], data.get("cooldown_host")) for _, data in attempts(store)] == [(503, "busy.example"), (200, None)]
+    capture_sources(store, workers=1, pacer=clock.pacer(delay=0))  # A fresh run still honors the saved cooldown.
+    assert calls == [first, other] and len(attempts(store)) == 2
+    assert reasons(store)["reasons"] == {"new": 1, "retry_server_error": 1}
+    store.db.execute("UPDATE attempts SET metadata=json_set(metadata,'$.cooldown_until','2000-01-01T00:00:00+00:00') WHERE json_extract(metadata,'$.cooldown_until') IS NOT NULL")
+    capture_sources(store, workers=1, pacer=clock.pacer(delay=0))
+    assert calls == [first, other, second, first] and reasons(store)["skipped"] == {"captured": 3}
+
+
+def test_success_with_the_same_body_as_a_saved_failure_settles_the_source(tmp_path, monkeypatch):
+    url = "https://empty.example/a"
+    store, (sid,) = catalog(tmp_path, url)
+    old = store.capture(sid, "direct_http", b"", "", {"status": 503}, 503, "failed")
+    store.attempt("capture", sid, "failed", metadata={"capture_id": old, "characters": 0, "status": 503})
+    store.db.commit()
+    monkeypatch.setattr(core, "retrieve", lambda url, pace=None: (b"", "", {"url": url, "mime": "", "status": 200}, 200))
+    capture_sources(store, pacer=Clock().pacer(delay=0))
+    assert store.db.execute("SELECT count(*) FROM captures").fetchone()[0] == 1  # Same body: the saved row is kept as is.
+    assert reasons(store)["selected"] == 0 and reasons(store)["skipped"] == {"captured": 1}
+
+
+def test_negative_limit_selects_everything(tmp_path, monkeypatch):
+    urls = [f"https://{name}.example/" for name in "abc"]
+    store, _ = catalog(tmp_path, *urls)
+    assert plan_summary(capture_plan(store.db), -1)["selected"] == 3 and plan_summary(capture_plan(store.db), -1)["beyond_limit"] == 0
+    calls = script(monkeypatch, {url: [200] for url in urls})
+    capture_sources(store, limit=-1, pacer=Clock().pacer(delay=0))
+    assert sorted(calls) == urls
+
+
+def test_failure_after_a_redirect_is_attributed_to_the_hop_that_failed(monkeypatch):
+    def fake(url, pace=None):
+        with pace("start.example"):
+            pass
+        with pace("slow.example"):
+            raise httpx.ReadTimeout("timed out")
+    monkeypatch.setattr(core, "retrieve", fake)
+    pacer = Clock().pacer(delay=0)
+    with pytest.raises(core.CaptureFailure):
+        core.capture_one("https://start.example/a", pacer)
+    assert pacer.failing == {"slow.example"}
