@@ -14,7 +14,7 @@ import sqlite3
 from .artifact_store import DirectoryStore
 from .core import ROOT, now
 from .errors import FactsError
-from .handoff import catalog_artifacts, journal, load_manifest, manifest_key, object_key
+from .handoff import catalog_artifacts, journal, load_manifest, manifest_key
 from .runtime import writer_lock
 
 SNAPSHOT = re.compile(r'[0-9a-f]{64}')
