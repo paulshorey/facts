@@ -195,6 +195,8 @@ or always-on daemon is installed.
 .venv/bin/python -m facts.datasets --all-omb
 .venv/bin/python -m facts.discovery links --topic trump-second-term --limit 100
 .venv/bin/python -m facts.discovery links --topic us-federal-spending --limit 100
+# Read-only: the follow-ups the next promotion would take, best first.
+.venv/bin/python -m facts.discovery preview --topic us-federal-spending --limit 25
 .venv/bin/python -m facts.discovery followups --topic trump-second-term --limit 15
 .venv/bin/python -m facts.discovery followups --topic us-federal-spending --limit 15
 ```
@@ -224,6 +226,36 @@ topic's `link_hosts` and linked PDF/XLSX/CSV/JSON files (see
 set of extracted research leads into saved search tasks; each search objective
 ends with the topic's `date_to` as its evidence cutoff, or has none when `date_to`
 is null. Search and capture commands then process the expanded frontier.
+
+Extraction suggests a few follow-up queries per chunk, so the `followups` table
+grows by thousands of rows that mostly repeat each other or ask about the chunk
+they came from. Promotion therefore ranks the queue (`src/facts/followups.py`,
+deterministic, no model calls) instead of taking rows in insertion order:
+
+- Near-duplicate queries form one cluster, compared on their words with rare words
+  weighted most, so rewordings join and "NIH budget justification" stays apart from
+  "CDC budget justification". The most specific wording represents the cluster.
+- A cluster scores `2 × log2(independent suggesting sources)` plus specificity: a
+  document type (report, table, filing), an identifier (`GAO-26-108694`, a form or
+  table number, a public law), named organizations, and a period each add points; an
+  open question or a very short or very long query loses one.
+- Clusters that a search cannot help are set aside with a disposition and the
+  evidence for it: `needs_source_context` (refers to "this table", a truncated row, a
+  page or line number of its own source), `restates_topic` (only repeats the topic's
+  title and request), `already_searched` (matches a saved search query of any family,
+  which includes every earlier promotion) and `cataloged_source` (a cataloged source's
+  title already contains it).
+- A batch takes the top candidates, at most two per suggesting source, so one long
+  document cannot fill it. It skips a candidate that shares a document identifier or
+  half its words with one already taken; that query waits for a later batch unless
+  nothing else is left to fill this one.
+
+Nothing is deleted from `followups`. Each `discovery followups` run rewrites the
+topic's rows in `followup_rankings` (cluster, representative, disposition, score,
+rank, evidence, ranking version) and logs an `expand_followups` attempt naming what
+it promoted. `discovery preview` computes the same ranking without a writer lock or
+any write; add `--json` for the per-query specificity reasons. Tune the patterns and
+weights in `followups.py` and change its `VERSION` when you do.
 
 ## Storage and exports
 

@@ -193,13 +193,13 @@ def test_followup_objective_uses_the_topic_cutoff(tmp_path):
     store = core.Store(tmp_path)
     for slug, cutoff in (("dated", "2027-03-31"), ("open", None), ("trump-second-term", "2026-10-16")):
         store.db.execute("INSERT INTO topics VALUES (?,?)", (slug, core.dumps({"slug": slug, "date_to": cutoff})))
-        store.db.execute("INSERT INTO followups VALUES (?,?,?)", (slug, "named report", "origin"))
+        store.db.execute("INSERT INTO followups VALUES (?,?,?)", (slug, "GAO audit", "origin"))
         discovery.expand_followups.__wrapped__(store, slug, 5)
     objective = {r[0]: json.loads(r[1])["objective"] for r in store.db.execute("SELECT topic,payload FROM searches")}
-    assert objective["dated"].endswith("for dated: named report. Evidence cutoff 2027-03-31.")
-    assert objective["open"].endswith("for open: named report.")
+    assert objective["dated"].endswith("for dated: GAO audit. Evidence cutoff 2027-03-31.")
+    assert objective["open"].endswith("for open: GAO audit.")
     # Unchanged text keeps the IDs of follow-up searches promoted before this setting existed.
-    legacy = {'family': 'followup', 'objective': 'Collect concrete original sources, itemized examples and datasets for trump-second-term: named report. Evidence cutoff 2026-10-16.', 'search_queries': ['named report']}
+    legacy = {'family': 'followup', 'objective': 'Collect concrete original sources, itemized examples and datasets for trump-second-term: GAO audit. Evidence cutoff 2026-10-16.', 'search_queries': ['GAO audit']}
     assert store.db.execute("SELECT id FROM searches WHERE topic='trump-second-term'").fetchone()[0] == core.ident('search', 'trump-second-term', legacy)
 
 
