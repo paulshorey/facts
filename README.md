@@ -1,18 +1,54 @@
 # facts.news research collection
 
-A local-first collector for itemized research. The current campaigns cover Trump
-family/associate financial activity during the second term and US federal
-spending categories, expense rows, and attributed estimates. The original design
-is in [`_working/initial_research_framework.md`](_working/initial_research_framework.md).
-The November 6 refresh, cloud restore and development mirror results are in
-[`_working/corpus_refresh_handoff.md`](_working/corpus_refresh_handoff.md).
-The [November 24 Budget Appendix pilot](#fy2027-budget-appendix-pilot) describes
-the follow-up collection and its private exports.
-The November 4–5 extraction, delivery and Postgres import cycle and its next steps
-are in [`_working/research_cycle_2026-11-05.md`](_working/research_cycle_2026-11-05.md)
-(it supersedes [`_working/next_initiative_handoff.md`](_working/next_initiative_handoff.md)).
+A local-first collector for itemized, source-backed research. It saves what
+sources say (allegations, estimates, quotations, table cells) as observations,
+each with a citation back to saved bytes. It does not fact-check, merge
+observations into events or add figures into totals. The current campaigns cover
+Trump family/associate financial activity during the second term and US federal
+spending categories, expense rows, and attributed estimates.
 
-## Start
+This README is the reference for running the collector: one section per task,
+with the commands and the guarantees each one keeps. It describes the code as it
+is. What was run when, and what each run found, is in
+[`research/run_history.md`](research/run_history.md); the latest run log is
+[`research/run_log_2026-11-28.md`](research/run_log_2026-11-28.md). The original
+design is in [`_working/initial_research_framework.md`](_working/initial_research_framework.md).
+
+| Task | Section | Entry point |
+| --- | --- | --- |
+| Install and look around | [Set up](#set-up) | `facts init`, `status`, `items`, `sources` |
+| Say what a topic collects | [Topic definitions](#topic-definitions) | `topics/<slug>.json` |
+| Find, fetch and itemize sources | [Collect](#collect) | `facts search`, `capture`, `fallback`, `normalize`, `triage` |
+| Bring a topic up to a new cutoff | [Refresh an edition](#refresh-an-edition) | `facts refresh`, `capture --refetch` |
+| Add datasets, linked documents, follow-up searches and packets | [Expand sources](#expand-sources) | `facts.datasets`, `facts.discovery`, `facts import` |
+| Know what is on disk | [Storage and exports](#storage-and-exports) | `facts export` |
+| Categorize, group and query the corpus | [Organize](#organize) | `facts organize`, `items --view`, `series` |
+| Snapshot, deliver, restore and prune | [Back up and deliver](#back-up-and-deliver) | `facts-handoff`, `facts.audit` |
+| Mirror the catalog to PostgreSQL | [Import to PostgreSQL](#import-to-postgresql) | `facts.postgres_sync` |
+| Read printed tables without a model | [Deterministic parsers](#deterministic-parsers) | `facts.appendix`, `facts.oge278e` |
+| Measure coverage, close manual recoveries | [Coverage and manual recovery](#coverage-and-manual-recovery) | `facts.portfolio`, `facts.recovery` |
+| Validate a change | [Checks](#checks) | `ruff`, `compileall`, `pytest` |
+
+Three rules hold everywhere:
+
+- **Nothing is restarted or deleted to make progress.** Every command saves
+  incremental results; rerun it to continue. Raw captures, model outputs, earlier
+  record versions and failed attempts are kept. The one command that deletes
+  local files is `facts-handoff prune --apply`, which removes old snapshots and
+  exports. In a PostgreSQL mirror, `facts.postgres_sync --apply` deletes records
+  that the local catalog no longer holds
+  ([details](#import-to-postgresql)).
+- **One writer per collector root on one host.** Writing commands and backup
+  share a lock; `status`, `items`, `sources` and every preview read without it
+  ([details](#reading-the-catalog-and-the-writer-lock)).
+- **Paid steps are explicit.** `search`, `fallback` and `refresh --search` call
+  Parallel, and `discovery followups` queues searches for `search` to send.
+  `normalize`, and `organize` unless `--no-llm`, `--cached-only` or `--dry-run`
+  is given, call the model provider under a dollar ceiling. `capture`, the
+  dataset downloads and both deterministic parsers use direct HTTP or saved
+  bytes only.
+
+## Set up
 
 ```bash
 python3.14 -m venv .venv
@@ -66,12 +102,18 @@ block that configures the collector's own stages for that topic:
 
 Defaults and validation are in `src/facts/topic_config.py`; an unknown key in
 `collection`, a blank entry, a repeated category `id` or a taxonomy that does not end
-with `other` fails `facts init` and every collector command; so does a topic file
-that cannot be parsed. The checked-out topic
+with `other` fails `facts init` and every command that loads the topic files
+(`search`, `capture`, `fallback`, `normalize`, `repair-truncated`, `export`, `import`,
+`refresh --open` and `facts.datasets`); so does a topic file that cannot be parsed.
+`organize`, `facts.discovery`, the `refresh` preview and `capture --refetch` read
+only the selected topic's file and fail for that topic alone. `capture --dry-run`,
+`organize --dry-run`, `export --organized` and `facts.discovery preview` read
+the catalog and do not check the topic files, so a clean preview does not show
+that the file is valid. The checked-out topic
 file is authoritative, so settings apply without first reloading topics into the
 catalog. A new topic works with no `collection` block and improves when given one.
 
-`collection` and `searches` are never sent to a model and are not part of extraction
+`collection` and `searches` are never sent to the extraction model and are not part of extraction
 job identity, so editing them re-queues nothing. They do steer derived work for that
 topic: changing `grouping` changes which grouping decisions are requested, and
 changing `categories` changes the input of every semantic job submitted afterwards,
@@ -83,7 +125,7 @@ changes. Editing `title`, `request`, `date_from` or
 `tests/test_topic_config.py` pins the two original topics' effective settings and
 context digests for this reason.
 
-## Collect and continue
+## Collect
 
 Topic definitions contain the original requests, date scope, and concrete search
 families. All commands save incremental results. Rerun a command to continue its
@@ -101,6 +143,8 @@ pending work; do not delete storage to restart a campaign.
 .venv/bin/facts repair-truncated
 .venv/bin/facts export
 ```
+
+### Capture and fallback
 
 `capture` targets source URLs without a settled direct capture: new sources
 first, then earlier transient failures (HTTP 408/425/429/5xx, timeouts and
@@ -120,7 +164,21 @@ run is saved, including HTTP errors, and saved captures are never deleted;
 eligibility is derived from the saved captures and attempts. `capture --dry-run`
 reads the catalog and prints how many sources a run would select, by reason,
 without fetching or writing. `fallback` uses Parallel Extract for sources without a
-successful readable capture. An excerpt remains usable when full retrieval fails.
+successful readable direct or provider capture (`direct_http` or
+`provider_extract` with saved text); text saved another way, such as a search
+excerpt or an imported packet, does not exclude a source. An excerpt remains
+usable when full retrieval fails.
+`fallback` selects those sources in catalog order and does not skip one it has
+already sent: a source that came back without text, or whose request failed, is
+sent and paid for again on the next run, ahead of sources never tried. A rerun
+with a small `--limit` can therefore repeat the same requests.
+
+Public capture pins the validated IP for every redirect,
+retaining the original HTTP Host and TLS SNI and disabling environment proxy/netrc
+settings.
+
+### Extraction (`normalize`)
+
 `normalize` requires one explicit topic, positive `--limit`, and explicit
 `--max-cost-usd`. Configure current model rates in `FACTS_EXTRACT_INPUT_RATE` and
 `FACTS_EXTRACT_OUTPUT_RATE` (USD per million tokens), or pass
@@ -130,19 +188,6 @@ rates, not a provider billing guarantee. It covers up to three HTTP attempts,
 input byte/token framing allowance and maximum output/reasoning allowance. A
 configured rate/model mismatch can invalidate a dollar estimate; verify the quote
 before a paid batch. Reservations are never refunded within a run.
-
-`facts triage --topic <topic>` reports queued jobs that an LLM pass would duplicate
-or waste; `--apply` moves them to `deferred` (kept, excluded from dispatch) and
-records a `triage` attempt with the evidence. Reasons: `duplicate_capture_text`
-(the same whitespace-normalized text as another capture; keep the capture that
-covers the most chunk texts, breaking ties by completed work and capture ID),
-`structured_dataset` (the source's rows are already imported as a nonempty dataset) and `insufficient_text` (fewer than 20 letters/digits, such
-as an image thumbnail; short headlines and excerpts stay eligible). Duplicate
-coverage compares normalized chunk text and counts a split job only while its whole
-child tree is queued, running or succeeded. `--restore [reason]` returns deferred
-jobs to the queue; `--apply` and `--restore` are mutually exclusive. The November
-2026 triage deferred duplicate chunks from an OGE 278e disclosure and 694 chunks
-of already-imported OMB workbooks.
 
 `--existing-only` consumes the saved queue without generating new extraction jobs.
 Otherwise the command queues chunks of the best available saved capture first.
@@ -157,17 +202,19 @@ A *received* 401, 403 or 429 response is a refusal before
 inference: the job returns to `queued` with `http_<status>` and the saved status,
 body excerpt and rate-limit headers, and dispatch stops. A 429 is retried up to six
 times, honoring `Retry-After` (at most 60 s), without consuming the two 502/503/504
-retries the reservation covers. Fireworks reported a 90,000 generated-token/minute
-limit for this account in November 2026; four workers stayed under it, six did not. Even `--retry-failed` excludes these uncertain jobs. Completed
+retries the reservation covers. The provider's generated-token rate limit bounds the useful `--workers` value; the limit
+observed for this account is in the [run history](research/run_history.md#provider-limits). Even `--retry-failed` excludes these uncertain jobs. Completed
 responses with an invalid extraction schema remain explicit failed jobs. Storage failures stop dispatch; other already submitted bounded requests
 may finish, but no replacement request is launched. No sync/crawl/batch loop is
 started on failure. Truncated outputs split into smaller tasks; all original input
 and failed output artifacts remain available. `repair-truncated` also splits
 older failed attempts.
 
+### Job identity and dispatch
+
 A queued chunk is the same job while its topic, capture, chunk text, prompt
 version, model and request context are unchanged. The request context is the
-topic file without `searches` and `collection` (never sent to the model) and `date_to` (it ends the
+topic file without `searches` and `collection` (never sent to the extraction model) and `date_to` (it ends the
 collection window; the prompt excludes only pre-period events). Adding or editing
 search families, or moving `date_to`, therefore queues nothing for chunks that
 already have a job. Changing `title`, `request`, `date_from` or `languages` is a new
@@ -208,6 +255,21 @@ into the catalog and reads no topic file, so after a model-facing edit to a topi
 file it shows the previous context's split until a writing command reloads topics.
 It is `null` for a catalog that predates the identity tables.
 
+### Triage
+
+`facts triage --topic <topic>` reports queued jobs that an LLM pass would duplicate
+or waste; `--apply` moves them to `deferred` (kept, excluded from dispatch) and
+records a `triage` attempt with the evidence. Reasons: `duplicate_capture_text`
+(the same whitespace-normalized text as another capture; keep the capture that
+covers the most chunk texts, breaking ties by completed work and capture ID),
+`structured_dataset` (the source's rows are already imported as a nonempty dataset) and `insufficient_text` (fewer than 20 letters/digits, such
+as an image thumbnail; short headlines and excerpts stay eligible). Duplicate
+coverage compares normalized chunk text and counts a split job only while its whole
+child tree is queued, running or succeeded. `--restore [reason]` returns deferred
+jobs to the queue; `--apply` and `--restore` are mutually exclusive.
+
+### Reading the catalog and the writer lock
+
 The SQLite catalog remains the local collection journal; the dedicated development
 PostgreSQL database receives explicit verified mirror imports. Supported mutating
 entrypoints and backup share one nonblocking, reentrant, collector-wide file lock
@@ -215,12 +277,12 @@ at `storage/locks/collector.lock`. Run one writer per collector root on one host
 different topics/stages no longer run concurrently with backup. Low-level direct
 `Store` mutations remain the caller's responsibility. `status`, `items` and
 `sources` open the catalog read-only: they take no lock, run during a collection
-run, and neither create the catalog nor load topic files (`init` and the writing
-commands do). SQLite WAL and local locks
+run, and neither create the catalog nor load topic files (`init` and the commands listed under
+[Topic definitions](#topic-definitions) do). SQLite WAL and local locks
 do not provide distributed ownership. Stage commands finish a finite batch; no recurring schedule
 or always-on daemon is installed.
 
-## Refresh a topic (editions)
+## Refresh an edition
 
 An edition is one evidence window of a topic. Opening one brings the topic up to
 date without restarting it: the topic's searches run again for the new window as
@@ -265,7 +327,7 @@ is the latest accepted). The start of the window is the previous edition's cutof
 else the `date_to` last loaded into the catalog when that is earlier, else the
 earliest start among the file's searches that ran: the cutoff in a search's
 "Evidence cutoff" sentence, or the day it succeeded when it states none. Every
-collector command reloads every topic file, so the stored `date_to` may already be
+command that loads the topic files stores them in the catalog, so the stored `date_to` may already be
 the new one by the time the edition is opened; check `previous_date_to` in the
 preview and in the `--open` report. Opening the open edition again keeps its
 window and queues a run only for a search that has had its first run since; an
@@ -308,8 +370,8 @@ kept up to date in place:
 A source qualifies by an exact URL, a domain suffix, a search family or import
 origin, or a word in its URL or title. Without `terms` the generic list applies
 (`tracker`, `tracking`, `timeline`, `dashboard`, `live updates`, `running list`);
-`"terms": []` turns it off. Like the rest of `collection`, this block is never sent
-to a model and editing it re-queues nothing. The selection is printed by reason
+`"terms": []` turns it off. This block is never sent
+to a model and, like the rest of `collection`, editing it re-queues nothing. The selection is printed by reason
 (`listed_url`, `host:…`, `family:…`, `term:…`), oldest capture first, and a run
 fetches 25 sources unless `--limit` says otherwise. It uses the same pacing,
 retries, cooldowns and attempt bound as `capture`. A source is fetched once per
@@ -339,7 +401,7 @@ extraction runs. Records from before a topic's first edition have no row. These
 three tables are fingerprinted in backups and mirrored to PostgreSQL when the
 catalog has them.
 
-## Bulk datasets and source expansion
+## Expand sources
 
 ```bash
 .venv/bin/python -m facts.datasets --all-omb
@@ -350,6 +412,8 @@ catalog has them.
 .venv/bin/python -m facts.discovery followups --topic trump-second-term --limit 15
 .venv/bin/python -m facts.discovery followups --topic us-federal-spending --limit 15
 ```
+
+### Bulk datasets
 
 The dataset command currently consumes the OMB download manifest saved by this
 campaign's bootstrap discovery. It captures the available XLSX workbooks and
@@ -369,6 +433,14 @@ remain in source units; no guessed conversion, actual/projection label, or total
 is applied. Budget authority, outlays, tax expenditures and different estimates
 remain separate observations. Account rows can overlap and include offsets; the
 collector does not add them into a grand total.
+
+Individual Treasury failures are recorded while later datasets continue.
+The OMB bootstrap manifest at `storage/bootstrap/isolated-web-preflight.omb-downloads.json`
+is optional: supply a JSON list of `{"url": "https://.../workbook.xlsx"}` entries
+for expanded OMB coverage. When absent, cataloged workbooks and CBO URLs still run,
+and a missing-manifest attempt makes the coverage limitation explicit.
+
+### Linked documents and follow-up searches
 
 `discovery links` adds relevant linked documents to the frontier: pages on the
 topic's `link_hosts` and linked PDF/XLSX/CSV/JSON files (see
@@ -411,7 +483,48 @@ weights in `followups.py` and change its `VERSION` when you do.
 `sources` at any time, and each promotion run replaces a topic's rows. It travels
 inside the catalog file of a backup, but it is deliberately not in the backup's
 table fingerprints and not mirrored to PostgreSQL. What a run promoted is kept in
-its `expand_followups` attempt and in the saved searches, which are both.
+its `expand_followups` attempt and in the saved searches; both are fingerprinted and mirrored.
+
+Bounded follow-up expansion advances past existing searches; packet follow-ups and remote
+record envelopes retain pending leads.
+
+Link discovery counts newly associated topic sources
+against its limit even when the URL is already cataloged for another topic.
+
+### Import a research packet
+
+```bash
+.venv/bin/facts import --topic us-federal-spending --file /path/to/packet.json
+```
+
+`import` reads one JSON packet produced outside the collector: raw last30days
+output, or an agent's packet with `sources`, `items`, `datasets` and
+`followup_queries`. The packet itself is saved as an artifact, and the captures,
+items and follow-ups it yields name that artifact.
+
+- Each entry of `sources` becomes a source of family `agent-import` with an
+  `agent_packet` capture and a headline item. Every entry must have a `url`: one
+  without the key stops the import before any of the packet's catalog rows are
+  committed (the reloaded topic files and the packet's object files are already
+  saved), while a URL that is not HTTP(S), has no host or carries credentials is
+  skipped. The import does not resolve the host; the public-address check runs
+  when `capture` fetches the URL. When `sources` is missing or empty, every
+  object anywhere in the packet that has an HTTP `url` is used, entries of
+  `datasets` and `items` included.
+- Each entry of `items` that has a title becomes an item with a
+  `structured_packet_item` locator. Its source is the first of `citation_url`,
+  `source_url`, `url`, the first of `source_urls`, or the `sources` entry named by
+  `source_id`; the other `source_urls` are added as further references. An item
+  that supplies none is kept without a source. An entry's `id` identifies it
+  within the packet: a second entry with the same `id` replaces the first in the
+  catalog (the saved packet keeps both), so give distinct observations distinct
+  `id` values or leave `id` out.
+- `datasets` entries add their `download_url` or `url` as `dataset-lead` sources;
+  this step adds no capture or item. An HTTP(S) URL here that carries credentials
+  or has no host stops the import instead of being skipped.
+- `followup_queries` join the follow-up queue.
+
+Importing the same packet again adds nothing.
 
 ## Storage and exports
 
@@ -444,13 +557,13 @@ descriptions are retained; item counts are not counts of unique events. Grouping
 fact-checking, editing, and public website publication are later work. The
 organization layer below supplies reversible grouping without editing the sources.
 
-## Organize the existing corpus
+## Organize
 
 The approved specification is
 [`_working/content_normalization_plan.md`](_working/content_normalization_plan.md).
-The initial normalization results and recovery notes are in
+The results of the first normalization run and its recovery notes are in
 [`research/normalization_handoff.md`](research/normalization_handoff.md).
-The latest cached refresh and storage verification is linked at the top of this README.
+
 Organization reads the saved items/tables and leaves source records, raw captures,
 and the extraction queue intact. It stores new versioned observations, entities,
 group memberships, jobs, mappings and coverage in the same local catalog. Financial
@@ -460,7 +573,8 @@ values use decimal arithmetic; numeric table values are stored in typed Parquet.
 # Truly read-only: no schema changes, jobs or provider calls.
 .venv/bin/facts organize --topic all --dry-run
 
-# 100 prose items stratified by topic/import origin, plus retained tables.
+# Samples 100 prose items, stratified by topic/import origin, for new semantic
+# jobs; tables and the deterministic adaptation still cover every selected item.
 .venv/bin/facts organize --topic all --pilot --max-cost-usd 10
 
 # Resume/process the current corpus. Unchanged successful inputs use caches.
@@ -515,7 +629,7 @@ the reserved request ceiling. These estimates are not a provider billing report.
 The $10 limit is per command invocation, including reserved in-flight capacity.
 Work stops at the ceiling with unfinished jobs retained. There are at most two
 provider requests in flight by default; `--workers 1` through `--workers 8`
-provide bounded overrides (the full-corpus run used eight after measuring latency).
+provide bounded overrides.
 HTTP 401/403 stop submissions; Retry-After is persisted
 and respected. Truncated multi-item batches split, successful jobs remain cached,
 and invalid structured results get one validation retry. Interrupted submissions
@@ -545,110 +659,71 @@ The normalization contracts are in `src/facts/contracts.py`; the observation JSO
 schema is included in organized exports. Grouping and mapping relations are
 versioned, and stale relations are ignored after their observations change.
 
-## PostgreSQL handoff
+Retryable/queued inference jobs refresh configured
+token prices before submission; completed jobs retain historical settings. Explicit
+acronym expansions reuse a unique supported entity ID. Exact occurrence grouping
+includes entity identity, including replay of older grouping edges. Export snapshot
+identity includes the exported entity and table payloads.
+Conflicting expansions of the same acronym retain separate canonical entities;
+later bare acronym mentions retain an ambiguous identity instead of selecting one
+of the organizations. Existing source records and observation links are preserved.
+
+The observations-v6 adapter preserves full ISO date ranges, evaluates topic windows
+with either bound absent, and handles negated amount comparisons before positive
+substrings. A subsequent organization pass versions corrected observations while
+retaining original items and cached model responses. No saved corpus is rewritten
+by installing the code.
+
+Organized primary statistics index the observation period separately from the
+release date.
+
+## Back up and deliver
+
+`facts-handoff` makes verified, portable snapshots of a collector root, delivers
+them to the S3 replica, restores them and prunes old ones. Its commands are
+`backup`, `verify`, `restore`, `deliver`, `receive`, `list`, `repair` and `prune`.
+
+### Take a snapshot
 
 ```bash
-.venv/bin/python -m facts.postgres_sync
-# For writes, use the snapshot-linked command below with its S3 delivery receipt.
-# Schema only (no catalog data); safe to run before an import:
-.venv/bin/python -m dotenv -f .env.facts-dev run --override -- \
-  .venv/bin/python -m facts.postgres_sync --migration-status
-.venv/bin/python -m dotenv -f .env.facts-dev run --override -- \
-  .venv/bin/python -m facts.postgres_sync --migrate
+.venv/bin/facts-handoff backup
+# Replace this placeholder with the digest printed by backup.
+facts_snapshot='<snapshot-sha256>'
+.venv/bin/facts-handoff verify --snapshot "$facts_snapshot"
+.venv/bin/facts-handoff restore --snapshot "$facts_snapshot" \
+  --destination /tmp/facts-restored
 ```
 
-### Schema migrations and the `research` read model
+Portable bundles default to `storage/handoffs/`. SQLite's backup API creates a
+consistent catalog snapshot; files are copied into a deduplicated object pool.
+The manifest records original relative paths, SHA-256, byte sizes and original
+table fingerprints. Skipped: `storage/diagnostics/`; folders named `backups`,
+`locks`, `handoffs` or `__pycache__`; hidden files and folders; files whose name
+contains `.sqlite` (the live catalog's companions; the catalog itself is the
+snapshot copy); and files named `.env*` or ending in `.tmp`, `.lock`, `.env`,
+`.pem` or `.key`. Every other file under `storage/`, `exports/` or `topics/` is
+copied whatever it contains, so keep credentials out of those folders. Run while collection/export stages are
+idle: changing files fail verification instead of producing a completed manifest.
+The manifest must include every catalog-referenced artifact, including historical
+records, search and extraction inputs/outputs, attempt artifacts, and raw packet
+origins stored by follow-up-only imports. Job IDs in follow-up origins are not file
+references. The read-only audit uses this same artifact inventory. Missing retained
+evidence fails audit, backup, and verification. An in-repository
+bundle must live under `storage/handoffs`; otherwise use a separate external path
+so excluding the backup cannot accidentally exclude original evidence directories.
+The bundle includes raw captures, source packets, model outputs, provider task IDs,
+derived Parquet/JSONL, topic definitions and exports. A blog export alone is not
+a full research backup. Code/dependencies and credentials are restored separately.
+New manifests use `handoff.v2` and declare their original-table inventory. Legacy
+`handoff.v1` inventories are frozen independently of the current writer's table
+list, so adding another preserved table cannot invalidate a published snapshot.
+The job-identity tables `extraction_identities` and `extraction_contexts` and the
+edition tables `editions`, `search_runs` and `edition_members` are
+fingerprinted, by backup and by `facts.audit`, whenever the catalog has them. A
+catalog that predates them backs up and verifies without them, and each manifest
+is verified against the inventory it declared.
 
-`src/facts/postgres_schema.py` holds ordered, checksummed migrations recorded in
-`facts.schema_migrations`. Migration 1 is the original `facts` record mirror (it
-adopts an existing unversioned mirror without rewriting it). Migration 2 adds the
-typed `research` schema. Every import applies pending migrations in its own
-transaction. An applied migration whose text changed, or a database carrying a
-newer migration than the code, stops the import. Add a new numbered migration
-instead of editing an applied one.
-
-`facts.records` stays the lossless contract (all kinds and record versions). The
-`research` schema is a derived, query-ready model of the **active** organized
-catalog, rebuilt from the same SQLite snapshot inside the import transaction:
-
-| Table | Contents |
-| --- | --- |
-| `topics`, `sources`, `topic_sources`, `captures` | Collection catalog; source host and parsed publication date |
-| `observations` | Active observations and source references, typed columns, `categories[]`, event window, full-text `search` |
-| `observation_dates`, `measurements`, `observation_entities`, `attributions`, `observation_sources` | One row per date, measurement (exact `numeric` beside original text/unit/scale/basis), entity mention, attribution and evidence locator |
-| `entities`, `entity_aliases` | Canonical entities with trigram-indexed names/aliases |
-| `groups`, `group_members` | Groupings restricted to current member versions |
-| `datasets`, `series`, `series_values` | Table mappings, series definitions and every active value from the retained Parquet (canonical `value` and original-unit `source_value`) |
-| `refresh_state` | Import receipt and model version the read model reflects |
-
-Views: `observation_evidence` (observation → source/capture provenance),
-`series_points` (values with series/dataset labels) and `extraction_status`
-(backlog read from the mirror). Measurements whose value text cannot be represented
-as a PostgreSQL number keep `value` null and retain `value_text`. Rows remain
-observations, not unique events or additive totals. A retry of a verified linked
-receipt skips the rebuild when the model version matches. A missing referenced
-Parquet file fails the whole import and leaves the previous mirror and read model
-intact. Rebuilding uses `DELETE`, so readers keep the
-previous committed model during an import. The full corpus rebuild takes about two
-minutes and roughly 560 MB.
-
-```sql
-SELECT title, event_start FROM research.observations
-WHERE search @@ websearch_to_tsquery('english', 'World Liberty stablecoin')
-ORDER BY event_start DESC NULLS LAST LIMIT 10;
-SELECT period, value, unit, title FROM research.series_points
-WHERE basis = 'outlays' AND period_start = '2024-10-01' LIMIT 20;
-```
-
-The command above reports local record counts and the kinds an apply would
-reconcile; it does not connect to PostgreSQL. `--apply` creates the `facts` schema
-and mirrors versioned record envelopes into `facts.records`, with topic, kind and
-JSONB indexes. One complete local catalog is authoritative for the synchronized
-kinds in that PostgreSQL target. It stages one consistent SQLite snapshot using
-COPY, upserts current envelopes and deletes remote IDs absent locally in one
-transaction. Present but empty kinds are cleared; optional organization,
-job-identity kinds (`extraction_identities`, keyed by job ID, and
-`extraction_contexts`, keyed by context digest) and edition kinds (`editions` and
-`search_runs`, keyed by their IDs, and `edition_members`, keyed by a digest of
-topic, record kind and record ID) missing from an older local schema
-and unknown remote kinds remain untouched. These kinds need no schema migration:
-`facts.records` is generic by kind. The typed `research` read model does not
-include them. `followup_rankings` is derived and is not mirrored.
-Historical versions still present locally remain in the mirror. Mirror writers
-serialize; ordinary readers can continue reading the previous committed snapshot.
-Failure rolls back the entire apply, including its deletions. Other database
-schemas are left alone. This is an interim portable import contract, not a
-production application database design. Every successful import also commits a
-content-addressed receipt in `facts.import_receipts`; `facts.mirror_state` points
-to the receipt describing the current mirror. Identical logical content and
-artifact-manifest identity reuse the same receipt. The local delivery receipt is
-written only after the PostgreSQL commit. A lost local receipt is safe to recover
-by repeating the import. The CLI holds the collector-wide writer lock from snapshot
-validation through the PostgreSQL commit and local receipt write, so supported
-writers cannot change the catalog between verification and import. A failed
-receipt insert rolls back the mirror too.
-Unchanged envelopes skip the upsert write, avoiding repeated JSONB/index/WAL work
-on retries. `synced_records` counts staged envelopes; `written_records` counts
-inserts/changed envelopes. Per-record `synced_at` tracks the last content import,
-while receipts record completed deliveries.
-Local receipts are scoped by the non-secret database host/port/name under
-`storage/deliveries/postgres/<target-id>/`, so identical imports to different
-databases cannot overwrite each other's local delivery records.
-Bare `--apply` is rejected before opening the catalog. Operational imports require
-`--snapshot`, `--bundle` and `--artifact-receipt`; the receipt must name the exact
-configured S3 endpoint/bucket/prefix, not a filesystem mirror or another bucket.
-The CLI also retrieves and hashes the configured replica's manifest before opening
-PostgreSQL, so missing/inaccessible/corrupt replica metadata blocks an import.
-The lower-level primitive rejects downgrading an already linked mirror to an
-unlinked receipt. A receipt records a completed transfer; the manifest check does
-not rehash all remote file objects. Reverify after any known damage
-or access change, and check actual provider volume usage before a new full import.
-
-The dedicated Facts development resources and secure connection setup are
-documented in [.railway/README.md](.railway/README.md). Read-only infrastructure
-verification, SQL/TLS connectivity and actual corpus delivery are distinct checks.
-
-## Cached refresh and portable recovery
+### Refresh derived data from caches around a snapshot
 
 ```bash
 .venv/bin/facts-handoff backup
@@ -657,6 +732,8 @@ verification, SQL/TLS connectivity and actual corpus delivery are distinct check
 .venv/bin/python -m facts.audit --current --output /tmp/facts-audit.json
 .venv/bin/facts export --organized
 .venv/bin/facts-handoff backup
+# Set facts_snapshot to the digest this second backup prints, then verify it,
+# before delivering: the earlier digest names the catalog from before the refresh.
 ```
 
 `--cached-only` keeps deterministic normalization and replays saved semantic,
@@ -672,37 +749,9 @@ and dataset row dispositions. It fingerprints all original catalog tables and
 active derived contents for before/after and repeatability comparisons. It checks
 structure and lineage; its output does not assert factual accuracy or completeness.
 
-Portable bundles default to `storage/handoffs/`. SQLite's backup API creates a
-consistent catalog snapshot; files are copied into a deduplicated object pool.
-The manifest records original relative paths, SHA-256, byte sizes and original
-table fingerprints. Prior backup directories, locks, live SQLite companions,
-hidden files and credentials are excluded. Run while collection/export stages are
-idle: changing files fail verification instead of producing a completed manifest.
-The manifest must include every catalog-referenced artifact, including historical
-records, search and extraction inputs/outputs, attempt artifacts, and raw packet
-origins stored by follow-up-only imports. Job IDs in follow-up origins are not file
-references. The read-only audit uses this same artifact inventory. Missing retained
-evidence fails audit, backup, and verification. An in-repository
-bundle must live under `storage/handoffs`; otherwise use a separate external path
-so excluding the backup cannot accidentally exclude original evidence directories.
-The bundle includes raw captures, source packets, model outputs, provider task IDs,
-derived Parquet/JSONL, topic definitions and exports. A blog export alone is not
-a full research backup. Code/dependencies and credentials are restored separately.
-New manifests use `handoff.v2` and declare their original-table inventory. Legacy
-`handoff.v1` inventories are frozen independently of the current writer's table
-list, so adding another preserved table cannot invalidate a published snapshot.
-The job-identity tables `extraction_identities` and `extraction_contexts` are
-fingerprinted, by backup and by `facts.audit`, whenever the catalog has them. A
-catalog that predates them backs up and verifies without them, and each manifest
-is verified against the inventory it declared.
+### Deliver, receive and restore
 
 ```bash
-# Replace this placeholder with the digest printed by backup.
-facts_snapshot='<snapshot-sha256>'
-.venv/bin/facts-handoff verify --snapshot "$facts_snapshot"
-.venv/bin/facts-handoff restore --snapshot "$facts_snapshot" \
-  --destination /tmp/facts-restored
-
 # .env.facts-dev is written by .railway/connect.py; values never appear in Git.
 .venv/bin/python -m dotenv -f .env.facts-dev run --override -- \
   .venv/bin/facts-handoff deliver --snapshot "$facts_snapshot" --workers 8
@@ -744,9 +793,9 @@ This is a verified replica, not an immutable store; keep the local bundle. See
 [Railway's clarification](https://station.railway.com/questions/railway-buckets-consistency-and-create-d83ae29c).
 Railway Buckets run on Tigris. Tigris documents `If-None-Match` for `PutObject`
 but not for multipart completion, and neither provider documents a single-request
-size limit. A November 28, 2026 test under a scratch prefix observed the bucket
-refuse a conditional multipart completion over an existing key with 412 and keep
-the original bytes, and reject a part whose MD5 did not match. That is observed
+size limit. A test against the bucket saw a conditional multipart completion over
+an existing key refused and a part with a wrong MD5 rejected
+([run history](research/run_history.md#bucket-behavior)). That is observed
 behavior, not a provider guarantee.
 
 Ctrl-C or a delivery error signals the other workers to stop. They finish the
@@ -754,7 +803,9 @@ in-flight network request and abort their own incomplete multipart uploads at th
 next part boundary. A completed upload can be verified and reused on the next
 delivery. Successful delivery still requires a verified manifest and receipt.
 
-**Recovering a hard-killed upload.** Save private delivery stderr when running
+### Recover a hard-killed upload
+
+Save private delivery stderr when running
 a large transfer. Each multipart start logs its relative `multipart_key` and
 provider `upload_id`. If the process was killed, confirm it has exited. Connect
 to the same configured bucket and prefix with the project's Python environment.
@@ -791,12 +842,21 @@ has stopped. Set `key` to the listed key with the configured prefix and its
 following slash removed, use the listed upload ID, and verify removal as above.
 If ownership is unclear, retain the upload while reconciling it with other writers.
 
-Both commands print the messages this project wrote, such as a changed source file,
-a snapshot the bundle does not hold, a root without a catalog, or a missing or
-mismatched receipt. Errors from drivers (PostgreSQL, S3, the filesystem) can
-carry connection details, so only their class is printed and the full traceback is
-saved to an owner-only, dot-prefixed file under `storage/diagnostics/` (list it with `ls -a`), which is ignored by Git
-and excluded from snapshots. Treat those files as private and delete them when done.
+### Error messages
+
+`facts-handoff` and `facts.postgres_sync` print the messages this project wrote,
+such as a changed source file, a snapshot the bundle does not hold, a missing or
+mismatched receipt or, from `facts.postgres_sync`, a root without a catalog. Errors
+from drivers (PostgreSQL, S3, SQLite, the filesystem) can carry connection details,
+so only their class is printed and the full traceback is saved to an owner-only,
+dot-prefixed file under `storage/diagnostics/` (list it with `ls -a`), which is
+ignored by Git and excluded from snapshots. Treat those files as private and delete
+them when done. No file is saved when the root has no `storage/` folder or when
+`storage` or `storage/diagnostics` is a symlink, and the message says so. `prune`
+without `--apply` promises no writes, so it saves no file and prints one line
+naming the class and saying that nothing was deleted.
+
+### Find and repair snapshots
 
 Discover snapshot IDs if `latest.json` is lost:
 
@@ -827,7 +887,8 @@ and this protocol does not claim provider compare-and-swap semantics.
 ### Retention
 
 Every backup adds a full catalog copy to the bundle's object pool, and every
-organized export is a new folder. `prune` reports what a retention policy would
+organized export with a new snapshot ID is a new folder (an export whose
+snapshot ID already has a folder reuses it). `prune` reports what a retention policy would
 free; it deletes nothing unless `--apply` is given:
 
 ```bash
@@ -881,6 +942,70 @@ the S3 replica is neither examined nor changed. With an external
 `--bundle`, PostgreSQL receipts are read from `--root`; pin snapshots that another
 root's imports depend on.
 
+## Import to PostgreSQL
+
+```bash
+.venv/bin/python -m facts.postgres_sync
+# For writes, use the snapshot-linked command below with its S3 delivery receipt.
+# Schema only (no catalog data); safe to run before an import:
+.venv/bin/python -m dotenv -f .env.facts-dev run --override -- \
+  .venv/bin/python -m facts.postgres_sync --migration-status
+.venv/bin/python -m dotenv -f .env.facts-dev run --override -- \
+  .venv/bin/python -m facts.postgres_sync --migrate
+```
+
+Without a flag, the command reports local record counts and the kinds an apply
+would reconcile; it does not connect to PostgreSQL. `--migration-status` and
+`--migrate` connect to `FACTS_DATABASE_URL`, and `--migrate` applies pending
+schema changes. `--apply` creates the `facts` schema
+and mirrors versioned record envelopes into `facts.records`, with topic, kind and
+JSONB indexes. One complete local catalog is authoritative for the synchronized
+kinds in that PostgreSQL target. It stages one consistent SQLite snapshot using
+COPY, upserts current envelopes and deletes remote IDs absent locally in one
+transaction. Present but empty kinds are cleared; optional organization,
+job-identity kinds (`extraction_identities`, keyed by job ID, and
+`extraction_contexts`, keyed by context digest) and edition kinds (`editions` and
+`search_runs`, keyed by their IDs, and `edition_members`, keyed by a digest of
+topic, record kind and record ID) missing from an older local schema
+and unknown remote kinds remain untouched. These kinds need no schema migration:
+`facts.records` is generic by kind. The typed `research` read model does not
+include them. `followup_rankings` is derived and is not mirrored.
+Historical versions still present locally remain in the mirror. Mirror writers
+serialize; ordinary readers can continue reading the previous committed snapshot.
+Failure rolls back the entire apply, including its deletions. Other database
+schemas are left alone. This is an interim portable import contract, not a
+production application database design. Every successful import also commits a
+content-addressed receipt in `facts.import_receipts`; `facts.mirror_state` points
+to the receipt describing the current mirror. Identical logical content and
+artifact-manifest identity reuse the same receipt. The local delivery receipt is
+written only after the PostgreSQL commit. A lost local receipt is safe to recover
+by repeating the import. The CLI holds the collector-wide writer lock from snapshot
+validation through the PostgreSQL commit and local receipt write, so supported
+writers cannot change the catalog between verification and import. A failed
+receipt insert rolls back the mirror too.
+Unchanged envelopes skip the upsert write, avoiding repeated JSONB/index/WAL work
+on retries. `synced_records` counts staged envelopes; `written_records` counts
+inserts/changed envelopes. Per-record `synced_at` tracks the last content import,
+while receipts record completed deliveries.
+Local receipts are scoped by the non-secret database host/port/name under
+`storage/deliveries/postgres/<target-id>/`, so identical imports to different
+databases cannot overwrite each other's local delivery records.
+Bare `--apply` is rejected before opening the catalog. Operational imports require
+`--snapshot`, `--bundle` and `--artifact-receipt`; the receipt must name the exact
+configured S3 endpoint/bucket/prefix, not a filesystem mirror or another bucket.
+The CLI also retrieves and hashes the configured replica's manifest before opening
+PostgreSQL, so missing/inaccessible/corrupt replica metadata blocks an import.
+The lower-level primitive rejects downgrading an already linked mirror to an
+unlinked receipt. A receipt records a completed transfer; the manifest check does
+not rehash all remote file objects. Reverify after any known damage
+or access change, and check actual provider volume usage before a new full import.
+
+The dedicated Facts development resources and secure connection setup are
+documented in [.railway/README.md](.railway/README.md). Read-only infrastructure
+verification, SQL/TLS connectivity and actual corpus delivery are distinct checks.
+
+### Link an import to a delivered snapshot
+
 Link a PostgreSQL import to the exact delivered artifact snapshot by importing
 from a restored root and supplying its verified delivery receipt:
 
@@ -901,60 +1026,61 @@ receipt and pending extraction work intact; retry delivery without recrawling or
 resubmitting research/model jobs. PostgreSQL remains a development mirror of the
 complete catalog, with its documented deletion semantics.
 
-## Checks
+### Schema migrations and the `research` read model
 
-```bash
-.venv/bin/ruff check .
-.venv/bin/python -m compileall -q src
-.venv/bin/pytest -q
-git diff --check
+`src/facts/postgres_schema.py` holds ordered, checksummed migrations recorded in
+`facts.schema_migrations`. Migration 1 is the original `facts` record mirror (it
+adopts an existing unversioned mirror without rewriting it). Migration 2 adds the
+typed `research` schema. Every import applies pending migrations in its own
+transaction. An applied migration whose text changed, or a database carrying a
+newer migration than the code, stops the import. Add a new numbered migration
+instead of editing an applied one.
+
+`facts.records` stays the lossless contract (all kinds and record versions). The
+`research` schema is a derived, query-ready model of the **active** organized
+catalog, rebuilt from the same SQLite snapshot inside the import transaction:
+
+| Table | Contents |
+| --- | --- |
+| `topics`, `sources`, `topic_sources`, `captures` | Collection catalog; source host and parsed publication date |
+| `observations` | Active observations and source references, typed columns, `categories[]`, event window, full-text `search` |
+| `observation_dates`, `measurements`, `observation_entities`, `attributions`, `observation_sources` | One row per date, measurement (exact `numeric` beside original text/unit/scale/basis), entity mention, attribution and evidence locator |
+| `entities`, `entity_aliases` | Canonical entities with trigram-indexed names/aliases |
+| `groups`, `group_members` | Groupings restricted to current member versions |
+| `datasets`, `series`, `series_values` | Table mappings, series definitions and every active value from the retained Parquet (canonical `value` and original-unit `source_value`) |
+| `refresh_state` | Import receipt and model version the read model reflects |
+
+Views: `observation_evidence` (observation → source/capture provenance),
+`series_points` (values with series/dataset labels) and `extraction_status`
+(backlog read from the mirror). Measurements whose value text cannot be represented
+as a PostgreSQL number keep `value` null and retain `value_text`. Rows remain
+observations, not unique events or additive totals. A retry of a verified linked
+receipt skips the rebuild when the model version matches. A missing referenced
+Parquet file fails the whole import and leaves the previous mirror and read model
+intact. Rebuilding uses `DELETE`, so readers keep the
+previous committed model during an import. The time and size measured for a full
+corpus rebuild are in the [run history](research/run_history.md#postgresql-read-model).
+
+```sql
+SELECT title, event_start FROM research.observations
+WHERE search @@ websearch_to_tsquery('english', 'World Liberty stablecoin')
+ORDER BY event_start DESC NULLS LAST LIMIT 10;
+SELECT period, value, unit, title FROM research.series_points
+WHERE basis = 'outlays' AND period_start = '2024-10-01' LIMIT 20;
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull
-request and on pushes to `main`. Ruff is an error baseline, not a style check:
-its rules and current ignores are in `pyproject.toml`, and nothing is
-auto-formatted.
+## Deterministic parsers
 
-Tests cover replay-safe item imports, source reference preservation, null/zero/
-false values, full chunk coverage, local-network URL rejection, partial exports,
-truncated-input splitting, and incorrect spreadsheet dimension recovery.
-PostgreSQL reconciliation tests start and stop an isolated temporary cluster over
-a Unix socket when local `initdb`/`pg_ctl` are available for a non-root user.
-Otherwise those integration tests skip explicitly; CI puts the runner's
-PostgreSQL binaries on `PATH` and fails if any of them skip. They never use
-`FACTS_DATABASE_URL` or an existing PostgreSQL service.
+Two readers turn printed tables in saved PDFs into items without a model. Reading
+uses saved bytes; the only network calls are `facts.appendix --collect` fetching
+each selected GovInfo chapter that is not saved yet, one request per chapter.
+Both check the document's structure before saving
+anything, keep every cell as printed with a locator, and derive stable item
+identities so a rerun does not duplicate.
 
-Collector review safeguards: public capture pins the validated IP for every redirect,
-retaining the original HTTP Host and TLS SNI and disabling environment proxy/netrc
-settings. Individual Treasury failures are recorded while later datasets continue.
-The OMB bootstrap manifest at `storage/bootstrap/isolated-web-preflight.omb-downloads.json`
-is optional: supply a JSON list of `{"url": "https://.../workbook.xlsx"}` entries
-for expanded OMB coverage. When absent, cataloged workbooks and CBO URLs still run,
-and a missing-manifest attempt makes the coverage limitation explicit. Bounded
-follow-up expansion advances past existing searches; packet follow-ups and remote
-record envelopes retain pending leads.
+### Budget Appendix schedules
 
-Organization review safeguards: retryable/queued inference jobs refresh configured
-token prices before submission; completed jobs retain historical settings. Explicit
-acronym expansions reuse a unique supported entity ID. Exact occurrence grouping
-includes entity identity, including replay of older grouping edges. Export snapshot
-identity includes the exported entity and table payloads.
-Conflicting expansions of the same acronym retain separate canonical entities;
-later bare acronym mentions retain an ambiguous identity instead of selecting one
-of the organizations. Existing source records and observation links are preserved.
-
-### Observation bounds and linked-source limits
-
-The observations-v6 adapter preserves full ISO date ranges, evaluates topic windows
-with either bound absent, and handles negated amount comparisons before positive
-substrings. A subsequent organization pass versions corrected observations while
-retaining original items and cached model responses. No saved corpus is rewritten
-by installing the code. Link discovery counts newly associated topic sources
-against its limit even when the URL is already cataloged for another topic.
-
-### FY2027 Budget Appendix pilot
-
-The pilot collects the Congressional Budget Office Salaries and Expenses program
+Without a selection flag, `facts.appendix` collects the Congressional Budget Office Salaries and Expenses program
 and financing schedule on printed page 19. It reads the saved full-volume PDF
 and compares the complete schedule against the GovInfo Legislative Branch PDF.
 The first collection fetches that chapter. Subsequent runs reuse the saved
@@ -974,59 +1100,6 @@ and overlapping totals. The Markdown preview compares budget authority with
 outlays and displays the full schedule. The default JSON includes row headings,
 cell expressions, source IDs, capture IDs and PDF digests. A rerun reuses item
 identities. Both commands accept `--root` for another collector checkout.
-
-For the November 24 collection, the private pack under
-`exports/us-federal-spending/fy2027-cbo-schedule/` includes the verified schedule,
-a source comparison on printed page 20, and a six-chunk review in
-`quality-review.md`. The review checks account codes and year headers against
-page geometry in older model extractions from two-column PDFs. The 31-row OGE
-feasibility sample is in `exports/trump-second-term/oge-part7-page159/`.
-The November 24 local snapshot includes both export packs. The published
-development mirror reflects the November 6 delivery.
-
-#### Neighboring accounts and source comparisons
-
-Printed pages 20–21 contain eight Object Classification and Employment Summary
-schedules for four accounts. Each panel has its own identification code and
-three fiscal columns. To inspect or collect this edition:
-
-```bash
-.venv/bin/python -m facts.appendix --neighboring-accounts --format markdown
-.venv/bin/python -m facts.appendix --neighboring-accounts --collect
-```
-
-Collection matches both official PDF copies, row inventories and header
-positions before saving cells. Each locator includes the account, schedule,
-printed page, PDF page, panel bounds, row and fiscal column. Object-class
-figures use millions of dollars. Employment uses FTEs. Original dot leaders
-remain available alongside the numeric cells.
-
-The private pack in `exports/us-federal-spending/fy2027-neighboring-accounts/`
-includes the tables, reviewed discrepancies and supporting cell IDs. A
-`source_comparison` document links to the original item through its
-`compared_item_id` locator. Item queries and JSONL exports show the cited
-comparison alongside the affected source item. Organized queries, group
-members and organized observation exports carry the comparison in
-`processing.source_checks`. A check applies to the identified input and can
-describe individual fields within it. The stored original is retained verbatim.
-
-#### House Office Buildings
-
-Account `001–0127–0–1–801` spans printed pages 22–23. The right panel on
-page 22 contains Program and Financing and the first three Object Classification
-rows. The remaining eight object rows start at the top left of page 23, followed
-by the Employment Summary with the same account code.
-
-```bash
-.venv/bin/python -m facts.appendix --house-office-buildings --format markdown
-.venv/bin/python -m facts.appendix --house-office-buildings --collect
-```
-
-The collector checks each side of the page break and both fiscal headers against
-the saved official PDFs. Continued cells cite their own page and the header on
-page 22. For example, `11.1` occupies the row-code column, and the three monetary
-values appear to its right. The private review, source comparisons and full
-schedules are under `exports/us-federal-spending/fy2027-house-office-buildings/`.
 
 #### Every account schedule in a chapter
 
@@ -1093,25 +1166,13 @@ top-level heading replaces it, so a line such as `Rounding adjustment` after the
 `Appropriations:` section, or net totals in a financing schedule that prints no
 `Budget authority and outlays, net:` heading, carries the preceding section.
 
-Measured read-only on November 28, 2026 against the saved volume and all thirty
-GovInfo chapters: 4,259 schedules in 1,841 accounts, 4,253 matching in both
-copies. Three of those are since left unresolved, which leaves 4,250 schedules
-and 205,153 cells (recounted from the volume alone). The nine unresolved are two
-State Department loan accounts whose identification codes are printed without a
-fund type (`020–4618–0- -151`, `020–4617–0- -155`, three schedules each) and
-three Federal student loan schedules (`091–4253`, `091–4251`, `091–0230`) that
-repeat their rows under program captions such as `STAFFORD`. The Legislative Branch chapter gives
-134 schedules and 4,626 cells, of which 474 were saved before.
-
 The `account` field is the heading printed above the schedule, in capitals. It
 can differ from the title OMB uses elsewhere, and where one schedule follows
 several headed paragraphs it is the first of them. OMB publishes object class
 amounts by account as `objclass_detail_fy2027.xlsx` on its supplemental
 materials page. It covers Object Classification only and is not used by the
-collector. In the November 28 check, rows were summed by Treasury account,
-transmittal code, direct or reimbursable section and object class: 8,066 of the
-8,068 printed object rows with a workbook counterpart equaled it, and 1,134
-printed rows had no counterpart under that key. GovInfo offers the Appendix as
+collector; a comparison of the printed rows with that workbook is in the
+[run history](research/run_history.md#budget-appendix). GovInfo offers the Appendix as
 PDF only.
 
 Set `FACTS_APPENDIX_ROOT` to a collector root with the saved PDFs to run the
@@ -1121,10 +1182,56 @@ regression that compares the general reader with the fixed-position readers:
 FACTS_APPENDIX_ROOT=<primary> PYTHONPATH=src <primary>/.venv/bin/python -m pytest tests/test_appendix_scan.py
 ```
 
-#### Senate Office Buildings and the research rotation
+#### Fixed-position readers and source comparisons
 
-`.venv/bin/python -m facts.appendix --senate-office-buildings --format markdown`
-reads the Senate schedules on printed pages 21–22. Add `--collect` to record
+The default command above and three more read named accounts at fixed positions.
+They and `--chapters` can run in any order (see above).
+
+Printed pages 20–21 contain eight Object Classification and Employment Summary
+schedules for four accounts. Each panel has its own identification code and
+three fiscal columns. To inspect or collect this edition:
+
+```bash
+.venv/bin/python -m facts.appendix --neighboring-accounts --format markdown
+.venv/bin/python -m facts.appendix --neighboring-accounts --collect
+```
+
+Collection matches both official PDF copies, row inventories and header
+positions before saving cells. Each locator includes the account, schedule,
+printed page, PDF page, panel bounds, row and fiscal column. Object-class
+figures use millions of dollars. Employment uses FTEs. Original dot leaders
+remain available alongside the numeric cells.
+
+A `source_comparison` document links to the original item through its
+`compared_item_id` locator. Item queries and JSONL exports show the cited
+comparison alongside the affected source item. Organized queries, group
+members and organized observation exports carry the comparison in
+`processing.source_checks`. A check applies to the identified input and can
+describe individual fields within it. The stored original is retained verbatim.
+
+**House Office Buildings.** Account `001–0127–0–1–801` spans printed pages 22–23. The right panel on
+page 22 contains Program and Financing and the first three Object Classification
+rows. The remaining eight object rows start at the top left of page 23, followed
+by the Employment Summary with the same account code.
+
+```bash
+.venv/bin/python -m facts.appendix --house-office-buildings --format markdown
+.venv/bin/python -m facts.appendix --house-office-buildings --collect
+```
+
+The collector checks each side of the page break and both fiscal headers against
+the saved official PDFs. Continued cells cite their own page and the header on
+page 22. For example, `11.1` occupies the row-code column, and the three monetary
+values appear to its right.
+
+**Senate Office Buildings.**
+
+```bash
+.venv/bin/python -m facts.appendix --senate-office-buildings --format markdown
+.venv/bin/python -m facts.appendix --senate-office-buildings --collect
+```
+
+The first command reads the Senate schedules on printed pages 21–22; the second records
 their cells. The continued financing schedule repeats its account code and
 fiscal headers. The appropriations paragraph above the table gives the proposal
 for the budget year. Check the cited public law for the preceding enacted amount.
@@ -1153,9 +1260,11 @@ shares a row with other values or the row has no printed number.
 
 The same holds for a table page with a header and no rows, text beside the table, text under its last rule that is
 numbered or is not a note (one `*`, then text, within one column), and a page that names a part or
-schedule but yields no table. An unnumbered row
-holding only its first text cell is read as an account or section label, not a
-row. Each part's summary lists its distinct labels for review.
+schedule but yields no table. In the four tables that print
+labels (Schedule 1 and Parts 5, 6 and 7), an unnumbered row holding only its first
+text cell is read as an account or section label, not a row; one that starts with
+`*` is recorded as a note and starts no section. In the other parts such a row is
+unresolved. Each part's summary lists its distinct labels for review.
 
 A row is unresolved, reported with its reason and left unsaved, when it has no
 printed number, lacks a required cell, has text across a column rule, or holds a
@@ -1184,46 +1293,39 @@ list and the before-run counts include earlier PDF editions at the filing’s so
 URLs. A refreshed PDF with a new digest retains its own citations and row IDs.
 Collection groups retained counts by earlier PDF digest in `retained_rows_by_previous_pdf`.
 
-The catalog holds three captures of the filing, from OGE, CNBC and CREW. All
-three have the same bytes, as did the official OGE copy fetched on November 28,
-2026, so they confirm the file and cannot cross-check a reading. Items cite the
-OGE capture first and the other two as additional references. If a later
+The reader looks for saved captures of the filing at three URLs (OGE, CNBC and
+CREW; `oge278e.URLS`) and uses those that are saved, in that order. Items cite
+the first as their source (the OGE capture when it is saved) and the others as
+additional references. Captures with the same bytes confirm the file and cannot
+cross-check a reading, and the output says so in `comparison`. If a
 capture differs in bytes, each distinct PDF is parsed separately and collection
-stops unless they agree row for row, including the blank rows, placeholders
-and labels that yield no item. The comparison covers what the rows say and their
+stops unless they agree row for row on the filled rows and, per part, on the
+number of blank rows, the placeholders and the labels that yield no item. The comparison covers what the rows say and their
 order: part, schedule, printed row number, account label, cells and status. It
 does not cover where a copy prints them, so a mirror that adds a cover page or
 breaks pages elsewhere still agrees, and each copy must pass the structural
 checks on its own. A page sequence may start after unnumbered pages (printed
 page 2 on PDF page 3); it may not start with fewer PDF pages before it than its
-printed number requires.
-
-Measured on November 28, 2026 (SHA-256 `84b5987e…977ca402`, 927 pages):
-
-| Part | PDF pages | Rows | Parsed | Unresolved |
-| --- | --- | ---: | ---: | ---: |
-| 1 · Positions outside government | 2 | 4 | 4 | 0 |
-| 2 · Employment assets and income, Schedule 1 | 848–870 | 501 | 500 | 1 |
-| 3 · Employment agreements | 4 | 3 | 3 | 0 |
-| 4 · Compensation sources | 5 | 0 | 0 | 0 |
-| 5 · Spouse's employment assets | 6 | 11 | 11 | 0 |
-| 6 · Other assets and income | 7–158 | 6,181 | 6,181 | 0 |
-| 7 · Transactions | 159–845 | 21,285 | 21,285 | 0 |
-| 8 · Liabilities | 846 | 11 | 11 | 0 |
-| 9 · Gifts and travel reimbursements | 847 | 11 | 11 | 0 |
-| Total | | 28,007 | 28,006 | 1 |
-
-The unresolved row is Schedule 1 row 75 on PDF page 852, where the EIF cell
-reads `NA`. Part 2 on page 3 only points to Schedule 1, and Part 4 states `N/A`.
-The cover page, the 54-page Exhibit A trademark list (PDF pages 871–924) and
-the three instruction pages are not form tables and are not read. Part 7
-includes 83 transactions dated January 6–19, 2025, before the term began.
+printed number requires. A disagreement between copies, or a failed check in a second copy,
+stops every run, the read-only ones included. The first copy's own problems are
+reported by a read-only run and stop only `--collect`.
 
 The items the model extracted earlier from these captures remain in the catalog
 unchanged. Each run reports their count as `saved_items_before_this_run`.
 Row items carry the `pdf_table_row` locator and enter organized views as table
 observations. Row counts are counts of printed rows. An asset can appear under
 several accounts, and the reported ranges are not additive totals.
+
+Pages without a form table (a cover page, exhibits, instructions) are not read;
+the output lists them under `untabulated_pages`. The default JSON carries only
+the unresolved rows and `--rows` carries every filled row, parsed or unresolved;
+`--part N` and `--page N` narrow either list to one form part or one PDF page.
+They filter only that list: the part summaries, labels and `untabulated_pages`
+still cover the whole filing, and `--collect` saves every parsed row. Blank
+numbered rows are counted per part and never listed; placeholder text is listed
+per part under `placeholders`.
+
+## Coverage and manual recovery
 
 Run `.venv/bin/python -m facts.portfolio` for topic coverage and concentration
 in the live local catalog. The measure counts distinct originating source URLs
@@ -1236,7 +1338,8 @@ item count with URL as the tiebreaker. The counts use the originating citation.
 Review the linked releases when assessing how many independent producers a topic covers.
 
 After a manual recovery has been reviewed, reconcile its saved receipt with the
-local catalog. This command reconciles the six inputs from the Senate and breadth round.
+local catalog. Pass the receipt file; this one holds the six inputs of the Senate
+and breadth round ([run history](research/run_history.md#manual-recoveries)).
 
 ```bash
 .venv/bin/python -m facts.recovery exports/research-rounds/senate-and-breadth/recovery-receipts.json
@@ -1248,7 +1351,26 @@ count, then records the receipt in a manual recovery attempt. The terminal
 repair. The original failed attempt, error and output remain available.
 Replaying the same receipt is safe.
 
-Organized primary statistics index the observation period separately from the
-release date. For recovered Part B premiums, organized measurements retain
-dollars per month and the early rows cite their printed month ranges. The
-raw items and earlier organized versions preserve the original extraction.
+## Checks
+
+```bash
+.venv/bin/ruff check .
+.venv/bin/python -m compileall -q src
+.venv/bin/pytest -q
+git diff --check
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull
+request and on pushes to `main`. Ruff is an error baseline, not a style check:
+its rules and current ignores are in `pyproject.toml`, and nothing is
+auto-formatted.
+
+Tests cover replay-safe item imports, source reference preservation, null/zero/
+false values, full chunk coverage, local-network URL rejection, partial exports,
+truncated-input splitting, and incorrect spreadsheet dimension recovery.
+PostgreSQL reconciliation tests start and stop an isolated temporary cluster over
+a Unix socket when local `initdb`/`pg_ctl` are available for a non-root user.
+Otherwise those integration tests skip explicitly; CI puts the runner's
+PostgreSQL binaries on `PATH` and fails if any of them skip. They never read the
+ambient `FACTS_DATABASE_URL` (two CLI tests set it to the temporary cluster) and never
+use an existing PostgreSQL service.
