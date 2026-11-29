@@ -297,7 +297,9 @@ def save_search_results(store, topic, family, search_id, data, run=None):
         cid = store.capture(sid, "search_excerpt", result, text, {**link, "provider_search_id": data.get("search_id")})
         if run and store.db.execute("SELECT 1 FROM items WHERE topic=? AND capture=? AND kind='headline'", (topic, cid)).fetchone():
             continue  # the same result, saved by an earlier search of this topic
-        store.item(topic, sid, cid, {"kind": "headline", "title": result.get("title") or result["url"], "detail": text, "tags": [family], "published": result.get("publish_date")}, {"type": "search_result", **link})
+        iid = store.item(topic, sid, cid, {"kind": "headline", "title": result.get("title") or result["url"], "detail": text, "tags": [family], "published": result.get("publish_date")}, {"type": "search_result", **link})
+        if run:  # also when another topic saved the same excerpt capture first
+            store.member(topic, "item", iid, run["edition"])
     return fresh
 
 

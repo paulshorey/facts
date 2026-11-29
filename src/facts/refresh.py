@@ -46,10 +46,10 @@ def checked_date(value):
     return parsed.isoformat()
 
 
-def previous_cutoff(db, topic, date_to):
+def previous_cutoff(db, topic, date_to, definition=None):
     """The cutoff the new window starts from: the latest earlier edition, else the topic
-    definition last loaded into the catalog, else the cutoff stated in the searches that
-    ran, else the day they last succeeded.
+    definition last loaded into the catalog, else the earliest cutoff stated in the
+    searches of ``definition`` that ran, else the day the topic's searches last succeeded.
 
     Every collector command reloads every topic file, so the stored definition may already
     hold the new cutoff when the edition is opened; a search's saved request never changes."""
@@ -60,10 +60,11 @@ def previous_cutoff(db, topic, date_to):
     stored = json.loads(row[0]).get("date_to") if row else None
     if stored and stored < date_to:
         return stored
-    stated = {day for payload, in db.execute("SELECT payload FROM searches WHERE topic=? AND state='succeeded'", (topic,))
+    defined = {core.ident("search", topic, query) for query in (definition or {}).get("searches", [])}
+    stated = {day for sid, payload in db.execute("SELECT id,payload FROM searches WHERE topic=? AND state='succeeded'", (topic,)) if sid in defined
               for day in CUTOFF_SENTENCE.findall(json.loads(payload).get("objective") or "") if day < date_to}
     if stated:
-        return max(stated)
+        return min(stated)  # the searches an edition runs again, never a follow-up promoted later
     ran = db.execute("SELECT max(updated) FROM searches WHERE topic=? AND state='succeeded'", (topic,)).fetchone()[0]
     return ran[:10] if ran and ran[:10] < date_to else None
 
@@ -153,8 +154,9 @@ def refetch_plan(db, topic, rules, date_to, opened=None, max_attempts=core.CAPTU
 
 
 def extraction_check(reader, topic, definition):
-    """How many chunks a queue run would add now, and how many more with ``definition``
-    (the stored one with the new cutoff) in place. Reads every planned chunk; writes nothing.
+    """How many chunks a queue run would add now, and how many more once ``definition``
+    (the topic file with the new cutoff, as opening loads it) is in place. Reads every
+    planned chunk; writes nothing.
 
     A job's identity includes the request context's digest, so the cutoff queues existing
     chunks only if it changes that digest, and then it queues all of them."""
@@ -200,7 +202,7 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
     if current:
         date_to, since = current["date_to"], current["previous_date_to"]
     else:
-        since = previous_cutoff(db, topic, date_to)
+        since = previous_cutoff(db, topic, date_to, definition)
     searches = search_plan(db, topic, definition, current and current["id"])
     refetch = refetch_plan(db, topic, topic_config.resolve(definition).refetch, date_to, current and current["opened"])
     report = {
@@ -213,10 +215,10 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
                      "families": [query["family"] for _, query in searches["to_run"]],
                      **{k: v for k, v in searches.items() if k != "to_run"}},
         "refetch": {"limit": limit, **core.plan_summary(refetch, limit),
-                    "sources": [{"url": row["url"], "reason": why} for row, why in refetch["selected"][:limit]]},
+                    "sources": [{"url": row["url"], "reason": why} for row, why in refetch["selected"][:limit if limit >= 0 else None]]},
         "editions": trace(db, topic)}
     if check_extraction:
-        report["extraction"] = extraction_check(reader, topic, {**json.loads(stored[0]), "date_to": date_to})
+        report["extraction"] = extraction_check(reader, topic, {**definition, "date_to": date_to})
     return report
 
 
@@ -238,7 +240,9 @@ def open_edition(store, topic, date_to):
     current = next((e for e in known if e["date_to"] == date_to), None)
     if known and not current and date_to <= known[-1]["date_to"]:
         raise ValueError(f"{topic} already has an edition through {known[-1]['date_to']}; a new cutoff must be later")
-    since = current["previous_date_to"] if current else previous_cutoff(store.db, topic, date_to)  # before the reload below
+    if current and current is not known[-1]:
+        raise ValueError(f"{topic} has a later edition through {known[-1]['date_to']}; an earlier one cannot be opened again")
+    since = current["previous_date_to"] if current else previous_cutoff(store.db, topic, date_to, definition)  # before the reload below
     store.load_topics()
     edition = core.ident("edition", topic, date_to)
     with store.db:

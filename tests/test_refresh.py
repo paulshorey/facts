@@ -86,6 +86,12 @@ def test_preview_reads_a_catalog_without_edition_tables_and_writes_nothing(store
     assert report["refetch"]["skipped"] == {"not_selected": 1}
     assert report["extraction"]["chunks"] > 2 and report["extraction"]["queued_by_moving_date_to"] == 0
     assert report["extraction"]["uncovered_now"] == report["extraction"]["uncovered_after_moving_date_to"] == 0
+    # A topic file that also changes the request context would queue every chunk when opened.
+    write_topic(store.root, request="Collect something else")
+    reader = triage.CatalogReader(store.root)
+    changed = refresh.plan(reader, "topic", NEW)["extraction"]
+    reader.db.close()
+    assert changed["queued_by_moving_date_to"] == changed["chunks"] > 0 and changed["uncovered_now"] == 0
 
 
 def test_opening_needs_the_topic_file_cutoff_and_a_later_date(store):
@@ -121,6 +127,10 @@ def test_opening_records_the_window_and_queues_runs_without_touching_earlier_sea
     assert core.queue_extraction(store, "topic") == len(list(core.chunks(PAGE))) + 1
     opened(store, "2026-11-25")
     assert core.queue_extraction(store, "topic") == 0
+    write_topic(store.root, date_to=NEW)
+    with pytest.raises(ValueError, match="later edition"):
+        refresh.open_edition(store, "topic", NEW)
+    write_topic(store.root, date_to="2026-11-25")
     assert store.db.execute("SELECT previous_date_to FROM editions WHERE date_to='2026-11-25'").fetchone()[0] == NEW
 
 
@@ -132,6 +142,9 @@ def test_window_start_survives_a_reload_of_the_edited_topic_file(store, monkeypa
     reader = triage.CatalogReader(store.root)
     assert refresh.plan(reader, "topic", NEW, check_extraction=False)["edition"]["previous_date_to"] == OLD
     reader.db.close()
+    # A follow-up promoted under a later cutoff does not move the window of the defined searches.
+    later = {"family": "followup", "objective": "Find the report. Evidence cutoff 2026-11-10.", "search_queries": ["x y"]}
+    store.db.execute("INSERT INTO searches(id,topic,family,payload,state) VALUES (?,?,?,?,'succeeded')", (core.ident("search", "topic", later), "topic", "followup", core.dumps(later)))
     report = refresh.open_edition(store, "topic", NEW)
     assert report["previous_date_to"] == OLD
     assert json.loads(store.db.execute("SELECT payload FROM search_runs").fetchone()[0])["advanced_settings"] == {"source_policy": {"after_date": OLD}}
@@ -196,11 +209,13 @@ def test_search_run_keeps_a_saved_source_and_gives_each_topic_its_headline(store
     headline = json.loads(store.db.execute("SELECT payload FROM items WHERE source=? ORDER BY rowid DESC", (sid,)).fetchone()[0])
     assert (headline["title"], headline["published"]) == ("Tracker, retitled", "2026-11-05")
     # A result another topic already saved is still new to this topic: it gets its headline, once.
+    store.db.execute("INSERT INTO editions VALUES ('edition_other','other',NULL,?,?,?)", (NEW, OLD, core.now()))
     run = {"id": "search-run_other", "edition": "edition_other"}
     data = {"search_id": "third", "results": [retitled]}
     assert core.save_search_results(store, "other", "overview", "search_other", data, run=run) == 1
     assert core.save_search_results(store, "other", "overview", "search_other", data, run={**run, "id": "search-run_later"}) == 0
     assert store.db.execute("SELECT count(*) FROM items WHERE topic='other'").fetchone()[0] == 1
+    assert refresh.trace(store.db, "other")[0]["records"] == {"item": 1, "source": 1}  # the capture is the first topic's
     assert counts(store)["captures"] == before["captures"] + 1
 
 
@@ -371,7 +386,8 @@ def test_cli_previews_read_only_then_opens_and_bounds_the_paid_step(store, monke
     assert catalog.read_bytes() == before
     for argv, message in ((["refresh"], "one --topic"), (["refresh", "--topic", "topic", "--open"], "--date-to"),
                           (["refresh", "--topic", "topic", "--search"], "positive --limit"),
-                          (["search", "--open"], "require refresh"), (["capture", "--refetch"], "one --topic")):
+                          (["search", "--open"], "require refresh"), (["capture", "--refetch"], "one --topic"),
+                          (["capture", "--topic", "topic", "--refetch", "--date-to", NEW], "omit --date-to")):
         with pytest.raises(SystemExit):
             run_cli(monkeypatch, capsys, store.root, *argv)
         assert message in capsys.readouterr().err

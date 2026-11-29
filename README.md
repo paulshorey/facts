@@ -238,7 +238,9 @@ jobs and items are kept as they are. Module: `src/facts/refresh.py`.
 The preview prints the window (`previous_date_to` to `date_to`), how many searches
 would run, which sources would be fetched again and why, and an `extraction` check
 from `core.plan_extraction`: `queued_by_moving_date_to` is the number of existing
-chunks the new cutoff alone would queue, and must be 0. `uncovered_now` counts
+chunks that opening would queue (the topic file as it is, with the new cutoff),
+and must be 0. The cutoff alone never queues any; a non-zero count means the
+file also changes the request context, which re-queues every chunk. `uncovered_now` counts
 chunks that have no job today for any reason (captures saved since the last queue
 run); it is not caused by the refresh.
 
@@ -246,12 +248,13 @@ run); it is not caused by the refresh.
 unless the file's `date_to` already equals `--date-to`, a new cutoff must be later
 than the last edition's and cannot be in the future (tomorrow's UTC date is the
 latest accepted). The start of the window is the previous edition's cutoff, else
-the `date_to` last loaded into the catalog when that is earlier, else the cutoff
-stated in the "Evidence cutoff" sentence of the searches that ran, else the day
-the topic's searches last succeeded. Every collector command reloads every topic
+the `date_to` last loaded into the catalog when that is earlier, else the earliest
+cutoff stated in the "Evidence cutoff" sentence of the file's searches that ran,
+else the day the topic's searches last succeeded. Every collector command reloads every topic
 file, so the stored `date_to` may already be the new one by the time the edition
 is opened; check `previous_date_to` in the preview and in the `--open` report.
-Opening the same edition again changes nothing. Do not edit the "Evidence cutoff" sentence in a search's
+Opening the open edition again keeps its window and queues a run only for a
+search that has had its first run since; an earlier edition cannot be reopened. Do not edit the "Evidence cutoff" sentence in a search's
 `objective` to move the window: an edited search is a different search and would
 run from scratch under `facts search`.
 
