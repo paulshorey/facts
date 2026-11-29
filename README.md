@@ -739,6 +739,93 @@ page 22. For example, `11.1` occupies the row-code column, and the three monetar
 values appear to its right. The private review, source comparisons and full
 schedules are under `exports/us-federal-spending/fy2027-house-office-buildings/`.
 
+#### Every account schedule in a chapter
+
+`--chapters` reads all schedules that carry an identification code, with no
+per-account configuration. Name GovInfo chapter numbers (`2-3` is the
+Legislative Branch; `appendix.CHAPTERS` lists all thirty) or `all`.
+
+```bash
+.venv/bin/python -m facts.appendix --chapters 2-3 --format markdown
+.venv/bin/python -m facts.appendix --chapters 2-3 --account 001-0127-0-1-801 --format markdown
+.venv/bin/python -m facts.appendix --chapters 2-3 --collect
+```
+
+`facts.appendix_scan` walks each page as two panels in reading order. A schedule
+starts at an `Identification code` line: that line gives the account code and
+the fiscal columns, and the line above it gives the schedule title. Rows continue
+while the table typeface does, across panels and page breaks, with or without a
+repeated `—Continued` header. Labels wrapped over several lines, wrapped section
+headings, values centered beside a wrapped label and dotted empty cells are read
+as printed. The bureau, fund and account headings above a schedule supply its
+context. A stack of headings above one account (a caption, then the title) is
+joined with ` · `.
+
+A schedule is saved only when the full volume and the GovInfo chapter agree on
+its account, title, columns, headings, rows, cells, units, printed pages and panel
+bounds. Otherwise it is listed under `unresolved` with its reason and nothing
+from it is saved; the other schedules in the run are unaffected. Reasons include
+a malformed identification code, a row without a value for every column, a cell
+outside its column, a decimal outside a section stated in percent, a caption
+line without a colon above a section heading at the same indent (a wrapped
+heading continues at a deeper indent), and a difference between the copies. A
+schedule found only in the chapter is listed as `missing from full volume`.
+Without `--collect` the command reads only saved
+captures. With it, a chapter that is not saved yet is fetched from GovInfo once.
+
+Each cell records the account code, schedule, printed page, PDF page in each
+copy, panel bounds, row code and fiscal column. A row code that repeats within a
+schedule (object classes under direct and reimbursable obligations, receipt
+lines) gets `row_occurrence` from its second appearance. Rows continued without
+a header also cite the header's page and bounds. Units come from the source:
+millions of dollars from the schedule title, FTEs or average strength from the
+employment row label, and percent from a section heading such as
+`Direct loan subsidy (in percent):`, whose decimals are kept as printed.
+
+Cells saved by the earlier commands keep their identities and stored text. The
+general reader matches them by account, schedule, printed page, row and column,
+checks that the printed expression is unchanged, and writes only the cells that
+are missing. A changed expression, or a saved cell of that schedule that the
+reader does not produce at the same locator or schedule title, stops the
+schedule as `conflicts with saved cells`. The earlier commands do not make that
+check: on a catalog where `--chapters` has already collected a chapter, they
+would save their cells a second time under their own locators, so do not run
+them there. Totals in the four neighboring object schedules
+keep the `Personnel compensation:` subsection in their saved hierarchy; the
+general reader closes a subsection when a row outdents. The top-level heading
+stays in the hierarchy of later rows printed at its own indent until another
+top-level heading replaces it, so a line such as `Rounding adjustment` after the
+`Appropriations:` section, or net totals in a financing schedule that prints no
+`Budget authority and outlays, net:` heading, carries the preceding section.
+
+Measured read-only on November 28, 2026 against the saved volume and all thirty
+GovInfo chapters: 4,259 schedules in 1,841 accounts, 4,253 matching in both
+copies. Three of those are since left unresolved, which leaves 4,250 schedules
+and 205,153 cells (recounted from the volume alone). The nine unresolved are two
+State Department loan accounts whose identification codes are printed without a
+fund type (`020–4618–0- -151`, `020–4617–0- -155`, three schedules each) and
+three Federal student loan schedules (`091–4253`, `091–4251`, `091–0230`) that
+repeat their rows under program captions such as `STAFFORD`. The Legislative Branch chapter gives
+134 schedules and 4,626 cells, of which 474 were saved before.
+
+The `account` field is the heading printed above the schedule, in capitals. It
+can differ from the title OMB uses elsewhere, and where one schedule follows
+several headed paragraphs it is the first of them. OMB publishes object class
+amounts by account as `objclass_detail_fy2027.xlsx` on its supplemental
+materials page. It covers Object Classification only and is not used by the
+collector. In the November 28 check, rows were summed by Treasury account,
+transmittal code, direct or reimbursable section and object class: 8,066 of the
+8,068 printed object rows with a workbook counterpart equaled it, and 1,134
+printed rows had no counterpart under that key. GovInfo offers the Appendix as
+PDF only.
+
+Set `FACTS_APPENDIX_ROOT` to a collector root with the saved PDFs to run the
+regression that compares the general reader with the fixed-position readers:
+
+```bash
+FACTS_APPENDIX_ROOT=<primary> PYTHONPATH=src <primary>/.venv/bin/python -m pytest tests/test_appendix_scan.py
+```
+
 #### Senate Office Buildings and the research rotation
 
 `.venv/bin/python -m facts.appendix --senate-office-buildings --format markdown`

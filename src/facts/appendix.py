@@ -1,15 +1,22 @@
-"""Collect account-coded Legislative Branch schedules from the FY2027 Budget Appendix."""
+"""Collect account-coded schedules from the FY2027 Budget Appendix.
+
+``--chapters`` reads every identification-coded schedule in the named chapters
+without per-account configuration. The other options read the first reviewed
+Legislative Branch accounts from fixed page positions.
+"""
 import argparse
 from collections import defaultdict
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 import hashlib
+import json
 from pathlib import Path
 import re
 import sqlite3
 
 import pymupdf
 
+from . import appendix_scan
 from .core import ROOT, Store, dumps, retrieve
 from .runtime import writer_lock
 
@@ -329,6 +336,227 @@ def _process(root, collect, reader):
                         for url, src, page in [(VOLUME, volume, 25), (CHAPTER, chapter, 7)]]}
 
 
+CHAPTER_URL = "https://www.govinfo.gov/content/pkg/BUDGET-2027-APP/pdf/BUDGET-2027-APP-{}.pdf"
+# GovInfo granules of the FY2027 Appendix that print account schedules.
+CHAPTERS = {
+    "2-3": "Legislative Branch", "2-4": "Judicial Branch", "2-5": "Department of Agriculture",
+    "2-6": "Department of Commerce", "2-7": "Department of Education", "2-8": "Department of Energy",
+    "2-9": "Department of Health and Human Services", "2-10": "Department of Homeland Security",
+    "2-11": "Department of Housing and Urban Development", "2-12": "Department of the Interior",
+    "2-13": "Department of Justice", "2-14": "Department of Labor",
+    "2-15": "Department of State and Other International Programs", "2-16": "Department of Transportation",
+    "2-17": "Department of the Treasury", "2-18": "Department of Veterans Affairs", "2-19": "Department of War",
+    "2-20": "Corps of Engineers-Civil Works", "2-21": "Other Defense-Civil Programs",
+    "2-22": "Environmental Protection Agency", "2-23": "Executive Office of the President",
+    "2-24": "General Services Administration", "2-25": "National Aeronautics and Space Administration",
+    "2-26": "National Science Foundation", "2-27": "Office of Personnel Management",
+    "2-28": "Small Business Administration", "2-29": "Social Security Administration",
+    "2-30": "Other Independent Agencies",
+    "3-3": "Financing Vehicles and the Board of Governors of the Federal Reserve",
+    "3-4": "Government-Sponsored Enterprises",
+}
+
+
+def cell_key(locator):
+    return (locator["account_code"], locator["schedule"], locator["printed_page"], locator["row"],
+            locator.get("row_occurrence", 1), locator["column"])
+
+
+def saved_cells(db, volume_source):
+    """Expressions of the schedule cells already collected from the full volume, by locator."""
+    rows = db.execute("""SELECT json_extract(payload,'$.references[0].locator'), json_extract(payload,'$.original_text')
+        FROM items WHERE topic=? AND source=?
+        AND json_extract(payload,'$.references[0].locator.type')='pdf_schedule_cell'""", (TOPIC, volume_source))
+    return {cell_key(json.loads(locator)): expression for locator, expression in rows}
+
+
+def schedule_cells(schedule, other, chapter, title):
+    """Each cell of a verified schedule as (volume locator, chapter reference locator, item value)."""
+    schedule_name = schedule.schedule
+    agency = schedule.bureau or title
+    for row in schedule.rows:
+        segment, other_segment = schedule.segments[row["segment"]], other.segments[row["segment"]]
+        for cell in row["cells"]:
+            column = cell["column"]
+            locator = {"type": "pdf_schedule_cell", "printed_page": segment["printed_page"],
+                       "pdf_page": segment["page_index"] + 1, "account_code": schedule.account_code,
+                       "schedule": schedule_name, "row": row["code"], "column": column, "bbox": segment["bbox"]}
+            if row["occurrence"] > 1:
+                # Object classes and receipt lines repeat within a schedule; count them in printed order.
+                locator["row_occurrence"] = row["occurrence"]
+            if not segment["own_header"]:
+                header = next(s for s in reversed(schedule.segments[:row["segment"]]) if s["own_header"])
+                locator["header_printed_page"], locator["header_bbox"] = header["printed_page"], header["bbox"]
+            period = "FY" + column[:4]
+            measure = {"metric": row["label"], "period": period, "qualifier": column[5:], "unit": row["unit"],
+                       "basis": row["label"], "original_expression": cell["expression"], "value": cell["value"]}
+            data = {"account": schedule.account, "fund": schedule.fund, "chapter": title,
+                    "hierarchy": row["headings"], "source_label": row["source_label"],
+                    "fiscal_period": period, "source_column": column, "unit": row["unit"]}
+            value = {"kind": "statistic", "title": f"{agency} · {schedule.account} · {row['label']} · {column}",
+                     "original_text": cell["expression"], "entities": [agency],
+                     "data": {k: v for k, v in data.items() if v is not None},
+                     "measurements": [] if cell["value"] is None else [measure]}
+            reference = {"url": CHAPTER_URL.format(chapter),
+                         "locator": {**locator, "pdf_page": other_segment["page_index"] + 1}}
+            yield locator, reference, value
+
+
+def run_schedules(root, chapters, collect=False, *, account=None):
+    """Read every schedule in the chosen chapters; save the cells both official copies agree on."""
+    root = Path(root).resolve()
+    unknown = [c for c in chapters if c not in CHAPTERS]
+    if unknown:
+        raise ValueError(f"Unknown Appendix chapter: {', '.join(unknown)}")
+    with writer_lock(root) if collect else nullcontext():
+        return _process_schedules(root, list(dict.fromkeys(chapters)), collect, account)
+
+
+def _process_schedules(root, chapters, collect, account):
+    catalog = root / "storage/catalog.sqlite"
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)) as db:
+        volume = saved_pdf(db, root, VOLUME)
+        if not volume:
+            raise ValueError("The saved FY2027 full Appendix capture is required")
+        copies = {c: saved_pdf(db, root, CHAPTER_URL.format(c)) for c in chapters}
+        saved = saved_cells(db, volume[0])
+    by_page, titles = defaultdict(list), set()
+    for schedule in appendix_scan.scan(volume[2]).schedules:
+        by_page[schedule.segments[0]["printed_page"]].append(schedule)
+        titles.add(schedule.key)
+    saved_in, untitled = defaultdict(set), defaultdict(set)
+    for key in saved:
+        saved_in[key[:2]].add(key)
+        if key[:2] not in titles:
+            # Saved under a schedule title this reading does not find for the account.
+            untitled[key[0]].add(key[1])
+    downloads, reports, unresolved, tables, writes = {}, [], [], [], []
+    for chapter in chapters:
+        title, url = CHAPTERS[chapter], CHAPTER_URL.format(chapter)
+        entry = {"chapter": chapter, "title": title, "url": url, "status": "compared", "accounts": 0,
+                 "schedules": 0, "verified": 0, "unresolved": 0, "cells": 0, "cells_saved_before": 0}
+        reports.append(entry)
+        copy = copies[chapter]
+        if not copy and not collect:
+            entry["status"] = "second copy not saved; --collect fetches it"
+            continue
+        if not copy:
+            pdf, text, metadata, status = retrieve(url)
+            if status != 200 or metadata.get("format") != "pdf":
+                entry["status"] = f"GovInfo chapter download did not return a PDF (HTTP {status})"
+                continue
+            downloads[chapter] = (pdf, text, metadata, status)
+        else:
+            pdf = copy[2]
+        entry["sha256"] = hashlib.sha256(pdf).hexdigest()
+        second = appendix_scan.scan(pdf)
+        others = {(s.key, s.segments[0]["printed_page"]): s for s in second.schedules}
+        accounts, compared = set(), set()
+        # Every page of the chapter's span, so a page whose number was not read still has its schedules listed.
+        pages = second.printed_pages
+        for page in range(min(pages), max(pages) + 1) if pages else ():
+            for schedule in by_page.get(page, []):
+                compared.add((schedule.key, page))
+                if account and schedule.account_code != account:
+                    continue
+                accounts.add(schedule.account_code)
+                entry["schedules"] += 1
+                other = others.get((schedule.key, page))
+                cells = []
+                if schedule.problems:
+                    status, reasons = "unreadable", schedule.problems
+                elif other is None:
+                    status, reasons = "missing from second copy", []
+                elif other.problems:
+                    status, reasons = "second copy unreadable", other.problems
+                else:
+                    mine, theirs = appendix_scan.comparable(schedule), appendix_scan.comparable(other)
+                    status, reasons = "copies disagree", [k for k in mine if mine[k] != theirs[k]]
+                    if not reasons:
+                        cells = list(schedule_cells(schedule, other, chapter, title))
+                        reasons = [f"row {loc['row']}, {loc['column']}: saved {saved[cell_key(loc)]}, read {v['original_text']}"
+                                   for loc, _, v in cells
+                                   if saved.get(cell_key(loc), v["original_text"]) != v["original_text"]]
+                        # A saved cell this reading does not produce would be written again under another locator.
+                        unread = saved_in[schedule.key] - {cell_key(loc) for loc, _, _ in cells}
+                        reasons += [f"saved cell not read: printed page {k[2]}, row {k[3]}, {k[5]}" for k in sorted(unread)]
+                        reasons += [f"saved cells under a schedule title not read for this account: {t}"
+                                    for t in sorted(untitled[schedule.account_code])]
+                        status = "conflicts with saved cells" if reasons else "verified"
+                if status != "verified":
+                    entry["unresolved"] += 1
+                    unresolved.append({"chapter": chapter, "account_code": schedule.account_code,
+                                       "schedule": schedule.schedule, "printed_page": page,
+                                       "status": status, "reasons": reasons[:5]})
+                    continue
+                entry["verified"] += 1
+                entry["cells"] += len(cells)
+                fresh = [c for c in cells if cell_key(c[0]) not in saved]
+                entry["cells_saved_before"] += len(cells) - len(fresh)
+                writes.append((chapter, fresh))
+                if account:
+                    tables.append({**appendix_scan.comparable(schedule), "chapter": title})
+        for (key, page), other in others.items():
+            if (key, page) in compared or (account and other.account_code != account):
+                continue
+            accounts.add(other.account_code)
+            entry["schedules"] += 1
+            entry["unresolved"] += 1
+            unresolved.append({"chapter": chapter, "account_code": other.account_code, "schedule": other.schedule,
+                               "printed_page": page, "status": "missing from full volume", "reasons": []})
+        entry["accounts"] = len(accounts)
+    if collect:
+        store = Store(root)
+        with closing(store.db), store.db:
+            references = {c: copy[:2] for c, copy in copies.items() if copy}
+            for chapter, (pdf, text, metadata, status) in downloads.items():
+                sid = store.source(TOPIC, CHAPTER_URL.format(chapter), f"FY2027 Budget Appendix · {CHAPTERS[chapter]}",
+                                   "2026-04-03", "budget-appendix")
+                references[chapter] = sid, store.capture(sid, "direct_http", pdf, text, metadata, status)
+            for chapter, cells in writes:
+                sid, cid = references[chapter]
+                for locator, reference, value in cells:
+                    store.item(TOPIC, volume[0], volume[1], value, locator,
+                               additional_references=[{"source_id": sid, "capture_id": cid, **reference}])
+    totals = {k: sum(e[k] for e in reports) for k in ("accounts", "schedules", "verified", "unresolved", "cells",
+                                                      "cells_saved_before")}
+    totals["cells_new"] = totals["cells"] - totals["cells_saved_before"]
+    totals["collected"] = collect
+    result = {"summary": totals, "chapters": reports, "unresolved": unresolved,
+              "volume": {"url": VOLUME, "source_id": volume[0], "capture_id": volume[1],
+                         "sha256": hashlib.sha256(volume[2]).hexdigest()}}
+    if account:
+        result["tables"] = tables
+    return result
+
+
+def schedules_report(result):
+    total = result["summary"]
+    lines = ["# FY2027 Budget Appendix · account schedules", "",
+             f"{total['verified']} of {total['schedules']} schedules in {total['accounts']} accounts match in both "
+             f"official copies, giving {total['cells']} cells. {total['cells_saved_before']} were saved before; "
+             f"{total['cells_new']} {'were added' if total['collected'] else 'are new'}.", "",
+             "| Chapter | Accounts | Schedules | Verified | Unresolved | Cells | Status |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+    for e in result["chapters"]:
+        lines.append(f"| {e['chapter']} {e['title']} | {e['accounts']} | {e['schedules']} | {e['verified']} | "
+                     f"{e['unresolved']} | {e['cells']} | {e['status']} |")
+    if result["unresolved"]:
+        lines += ["", "## Unresolved schedules", "", "Nothing is saved for these.", ""]
+        lines += [f"- {u['account_code']} · {u['schedule']} · printed page {u['printed_page']} · {u['status']}"
+                  + (": " + "; ".join(u["reasons"]) if u["reasons"] else "") for u in result["unresolved"]]
+    for table in result.get("tables", []):
+        pages = ", ".join(str(s["printed_page"]) for s in table["segments"])
+        lines += ["", f"## {table['bureau'] or table['chapter']} · {table['account']}", "",
+                  f"{table['schedule']} · {table['account_code']} · printed page {pages}", "",
+                  "| Row | Measure | " + " | ".join(table["columns"]) + " |",
+                  "| --- | --- |" + " ---: |" * len(table["columns"])]
+        for row in table["rows"]:
+            cells = [c["expression"] if c["value"] is not None else "···" for c in row["cells"]]
+            lines.append("| " + " | ".join([row["code"], f"{row['label']} ({row['unit']})", *cells]) + " |")
+    return "\n".join(lines)
+
+
 def report(result):
     by_code = {r["code"]: r for r in result["rows"]}
 
@@ -394,7 +622,17 @@ def main():
     group.add_argument("--senate-office-buildings", action="store_true", help="Read the Senate account on printed pages 21–22")
     group.add_argument("--house-office-buildings", action="store_true", help="Read the House account on printed pages 22–23")
     group.add_argument("--neighboring-accounts", action="store_true", help="Read the four account panels on printed pages 20–21")
+    group.add_argument("--chapters", help="Read every schedule in these GovInfo chapters, e.g. 2-3,2-4, or all")
+    parser.add_argument("--account", help="With --chapters: limit to one identification code and print its tables")
     args = parser.parse_args()
+    if args.chapters:
+        chosen = list(CHAPTERS) if args.chapters == "all" else args.chapters.split(",")
+        account = args.account.replace("-", "–") if args.account else None
+        result = run_schedules(args.root, chosen, collect=args.collect, account=account)
+        print(schedules_report(result) if args.format == "markdown" else dumps(result))
+        return
+    if args.account:
+        parser.error("--account requires --chapters")
     result = run(args.root, collect=args.collect, neighboring=args.neighboring_accounts, house=args.house_office_buildings,
                  senate=args.senate_office_buildings)
     render = account_report if "tables" in result else report
