@@ -74,6 +74,37 @@ def test_replay_and_evidence(pilot, monkeypatch):
         assert sum(not o.measurements for o in observed) == 21
 
 
+@pytest.mark.parametrize("expression,added", [("8", 62), ("9", 0)])
+def test_cell_saved_by_another_command_is_not_saved_twice(pilot, expression, added):
+    # --chapters saves the same cell with panel bounds, so its identity differs from this command's.
+    code = appendix.ROW_CODES[0]
+    locator = {"type": "pdf_schedule_cell", "printed_page": 19, "pdf_page": 25, "account_code": appendix.ACCOUNT,
+               "schedule": appendix.SCHEDULE, "row": code, "column": "2027 est.", "bbox": [310, 338, 578, 691]}
+    store = Store(pilot)
+    with closing(store.db), store.db:
+        sid, cid = store.db.execute("SELECT source, id FROM captures").fetchone()
+        earlier = store.item(appendix.TOPIC, sid, cid, {"kind": "statistic", "original_text": expression}, locator)
+    def items():
+        with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
+            return dict(db.execute("SELECT id, payload FROM items"))
+    def stored():
+        with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
+            rows = db.execute("SELECT count(*) FROM sources").fetchone() + db.execute("SELECT count(*) FROM captures").fetchone()
+        return rows, sorted(p.name for p in (pilot / "storage/objects").rglob("*") if p.is_file())
+    before, held = items(), stored()
+    if added:
+        appendix.run(pilot, collect=True)
+        appendix.run(pilot, collect=True)
+    else:
+        with pytest.raises(ValueError, match=f"row {code}, 2027 est.: saved 9, read 8"):
+            appendix.run(pilot, collect=True)
+        assert stored() == held     # the chapter fetched for this run is not kept either
+    after = items()
+    assert len(after) == 1 + added and after[earlier] == before[earlier]
+    cells = [json.loads(raw)["references"][0]["locator"] for raw in after.values()]
+    assert len({(c["row"], c["column"]) for c in cells}) == len(cells)
+
+
 @pytest.mark.parametrize("changes", [{"last": 2}, {"omit_last": True}, {"shift_columns": True}])
 def test_disagreement_never_publishes_partial_schedule(pilot, monkeypatch, changes):
     monkeypatch.setattr(appendix, "retrieve", lambda _: (sample_pdf(7, **changes), "", {"format": "pdf"}, 200))

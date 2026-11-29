@@ -111,7 +111,9 @@ eligible for later runs until it has five recorded `capture` attempts; an
 attempt is one run. When a host keeps answering 429, or asks for a wait longer
 than 30 seconds, its remaining sources are left for a later run without being
 charged an attempt. A requested wait is remembered across runs, for at most a
-day, and that host's sources are skipped until it passes. When a host keeps
+day, even if the response body times out after the headers arrive. That host's
+sources are skipped until the deadline passes. A local storage failure stops the
+batch and rolls back the affected source's capture and attempt together. When a host keeps
 timing out, its remaining sources get one try each. Other 4xx responses,
 oversized bodies and rejected destinations are final. The last response of each
 run is saved, including HTTP errors, and saved captures are never deleted;
@@ -812,6 +814,11 @@ outside its column, a decimal outside a section stated in percent, a caption
 line without a colon above a section heading at the same indent (a wrapped
 heading continues at a deeper indent), and a difference between the copies. A
 schedule found only in the chapter is listed as `missing from full volume`.
+A chapter opens on a page numbered at the foot and runs to the next such page in
+the full volume. A chapter copy that does not start at that opening, or does not
+have the same pages, is reported as `second copy incomplete`; none of its
+schedules are compared and a newly fetched copy is not saved.
+
 Without `--collect` the command reads only saved
 captures. With it, a chapter that is not saved yet is fetched from GovInfo once.
 
@@ -829,10 +836,11 @@ general reader matches them by account, schedule, printed page, row and column,
 checks that the printed expression is unchanged, and writes only the cells that
 are missing. A changed expression, or a saved cell of that schedule that the
 reader does not produce at the same locator or schedule title, stops the
-schedule as `conflicts with saved cells`. The earlier commands do not make that
-check: on a catalog where `--chapters` has already collected a chapter, they
-would save their cells a second time under their own locators, so do not run
-them there. Totals in the four neighboring object schedules
+schedule as `conflicts with saved cells`. The earlier commands make the same
+match in the other direction: a cell already saved at a locator, by either
+path, is left as it is and not saved again, and a changed expression stops the
+command before anything is written. The commands can therefore run in any order.
+Totals in the four neighboring object schedules
 keep the `Personnel compensation:` subsection in their saved hierarchy; the
 general reader closes a subsection when a row outdents. The top-level heading
 stays in the hierarchy of later rows printed at its own indent until another

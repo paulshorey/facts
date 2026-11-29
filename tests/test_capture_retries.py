@@ -395,3 +395,74 @@ def test_complete_response_is_saved_when_later_tries_fail(tmp_path, monkeypatch)
     assert [(r["source"], r["status"]) for r in store.db.execute("SELECT source,status FROM captures")] == [(sid, 503)]
     assert [(data["status"], data["tries"]) for _, data in attempts(store)] == [(503, 3)]
     assert reasons(store)["reasons"] == {"retry_server_error": 1}
+
+
+@pytest.mark.parametrize("write_method", ["capture", "attempt"])
+def test_persistence_failure_rolls_back_without_charging_source(tmp_path, monkeypatch, write_method):
+    url = "https://healthy.example/item"
+    store, _ = catalog(tmp_path, url)
+    script(monkeypatch, {url: [200]})
+
+    def failed_write(*args, **kwargs):
+        raise OSError("storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, write_method, failed_write)
+        with pytest.raises(OSError, match="storage unavailable"):
+            capture_sources(store, workers=1, pacer=Clock().pacer())
+    assert not store.db.execute("SELECT 1 FROM captures").fetchone()
+    assert attempts(store) == [] and reasons(store)["reasons"] == {"new": 1}
+    capture_sources(store, workers=1, pacer=Clock().pacer())
+    assert reasons(store)["skipped"] == {"captured": 1}
+
+
+def test_body_timeout_preserves_header_cooldown_across_runs(tmp_path, monkeypatch):
+    url = "https://busy.example/slow"
+    store, _ = catalog(tmp_path, url)
+    calls = []
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"partial"
+            raise httpx.ReadTimeout("interrupted body")
+
+    def answer(request):
+        calls.append(request.url.path)
+        return httpx.Response(429, headers={"Retry-After": "3600"}, stream=Interrupted())
+
+    monkeypatch.setattr("socket.getaddrinfo", lambda host, port, **k: [(2, 1, 6, "", ("93.184.216.34", port))])
+    client = httpx.Client
+    monkeypatch.setattr(core.httpx, "Client", lambda **kw: client(**kw, transport=httpx.MockTransport(answer)))
+    capture_sources(store, workers=1, pacer=Clock().pacer())
+    [(state, attempt)] = attempts(store)
+    assert state == "failed" and attempt["tries"] == 1 and attempt["cooldown_host"] == "busy.example"
+    assert reasons(store)["skipped"] == {"host_cooling_down": 1}
+    capture_sources(store, workers=1, pacer=Clock().pacer())
+    assert calls == ["/slow"] and len(attempts(store)) == 1
+
+
+def test_retry_redirected_to_another_host_keeps_the_longer_cooldown(tmp_path, monkeypatch):
+    url = "https://start.example/go"
+    store, _ = catalog(tmp_path, url)
+    calls = []
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"partial"
+            raise httpx.ReadTimeout("interrupted body")
+
+    def answer(request):
+        calls.append(request.headers["host"])
+        if request.headers["host"] == "start.example":
+            return httpx.Response(302, headers={"location": f"https://{'a' if len(calls) == 1 else 'b'}.example/"})
+        if request.headers["host"] == "a.example":
+            return httpx.Response(429, headers={"Retry-After": "3600"}, stream=Interrupted())
+        return httpx.Response(503, headers={"Retry-After": "60"}, text="busy")
+
+    monkeypatch.setattr("socket.getaddrinfo", lambda host, port, **k: [(2, 1, 6, "", ("93.184.216.34", port))])
+    client = httpx.Client
+    monkeypatch.setattr(core.httpx, "Client", lambda **kw: client(**kw, transport=httpx.MockTransport(answer)))
+    capture_sources(store, workers=1, pacer=Clock().pacer())
+    assert calls == ["start.example", "a.example", "start.example", "b.example"]
+    [(state, attempt)] = attempts(store)
+    assert (state, attempt["status"], attempt["tries"], attempt["cooldown_host"]) == ("failed", 503, 2, "a.example")

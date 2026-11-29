@@ -382,17 +382,34 @@ class HostPacer:
 
 
 class CaptureFailure(Exception):
-    def __init__(self, error, tries, retryable):
+    def __init__(self, error, tries, retryable, cooldown):
         super().__init__(f"{type(error).__name__}: {str(error)[:300]}")
         self.kind, self.tries, self.retryable = type(error).__name__, tries, retryable
+        self.cooldown = cooldown
 
 
 def capture_one(url, pacer, tries=CAPTURE_TRIES):
-    """Retrieve with bounded in-run retries of transient outcomes. Returns retrieve()'s tuple plus tries used."""
+    """Return the last complete response, tries used and any host cooldown from its headers."""
     hops = [host_key(url)]
+    cooldown = {}
+
+    @contextlib.contextmanager
     def pace(host):
-        hops.append(host)  # A failure belongs to the hop that was being requested, not the starting host.
-        return pacer(host)
+        hops.append(host)
+        with pacer(host) as report:
+            def headers_received(status, header):
+                nonlocal cooldown
+                report(status, header)
+                # The body can still fail after the host has given us a deadline.
+                if header and transient_status(status):
+                    asked = host_cooldown(host, header)
+                    # A retry can be redirected to another host; keep whichever deadline runs longer.
+                    if cooldown.get("cooldown_host") in (None, host) or asked.get("cooldown_until", "") > cooldown["cooldown_until"]:
+                        cooldown = asked
+                elif cooldown.get("cooldown_host") == host:
+                    cooldown = {}
+            yield headers_received
+
     if hops[0] in pacer.limited:
         raise HostLimited(hops[0])
     last = response = None  # `response` is the latest complete answer, kept even if a later try fails.
@@ -407,10 +424,10 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
         except (httpx.TransportError, httpx.DecodingError, OSError) as error:  # Decoding: an error page can be malformed.
             last, where, wait = error, hops[-1], None
         except Exception as error:
-            raise CaptureFailure(error, used, False) from error
+            raise CaptureFailure(error, used, False, cooldown) from error
         else:
             if not transient_status(last[3]):
-                return (*last, used)
+                return (*last, used, cooldown)
             response = last
             where = host_key(last[2]["url"])
             wait = retry_after(last[2].get("retry_after"), None)
@@ -425,8 +442,8 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
         if stop:
             break
     if response is not None:
-        return (*response, used)
-    raise CaptureFailure(last, used, True) from last
+        return (*response, used, cooldown)
+    raise CaptureFailure(last, used, True, cooldown) from last
 
 
 def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
@@ -477,13 +494,13 @@ def plan_summary(plan, limit):
             "beyond_limit": max(0, len(plan["selected"]) - limit), "skipped": plan["skipped"]}
 
 
-def host_cooldown(metadata, status):
+def host_cooldown(host, header):
     """Attempt metadata recording how long the answering host asked to be left alone."""
-    wait = retry_after(metadata.get("retry_after"), None) if transient_status(status) else None
+    wait = retry_after(header, None)
     if not wait or wait <= 0:
         return {}
     until = datetime.now(timezone.utc).timestamp() + min(wait, CAPTURE_MAX_COOLDOWN)
-    return {"cooldown_host": host_key(metadata["url"]), "cooldown_until": datetime.fromtimestamp(until, timezone.utc).isoformat()}
+    return {"cooldown_host": host, "cooldown_until": datetime.fromtimestamp(until, timezone.utc).isoformat()}
 
 
 @exclusive_writer
@@ -500,23 +517,29 @@ def capture_sources(store, topic="all", limit=200, workers=6, *, pacer=None, tri
         pacer.defer(host, (datetime.fromisoformat(until) - datetime.now(timezone.utc)).total_seconds())
     with futures.ThreadPoolExecutor(max_workers=workers) as pool:
         pending = {pool.submit(capture_one, row["url"], pacer, tries): row for row in rows}
-        for i, future in enumerate(futures.as_completed(pending), 1):
-            row = pending[future]
-            try:
-                body, text, metadata, status, used = future.result()
-                state = "succeeded" if status < 400 and len(text) > 150 else "partial" if status < 400 else "failed"
-                cid = store.capture(row["id"], "direct_http", body, text, metadata, status, state)
-                store.attempt("capture", row["id"], state, metadata={"capture_id": cid, "characters": len(text), "status": status, "tries": used, **host_cooldown(metadata, status)})
-                print(f"capture {i}/{len(rows)} {status} {len(text)} chars {row['url'][:100]}", flush=True)
-            except HostLimited as error:
-                print(f"capture deferred {row['url'][:90]}: {error} is rate limiting or cooling down", flush=True)
-            except CaptureFailure as error:
-                store.attempt("capture", row["id"], "failed", metadata={"error": str(error), "tries": error.tries, "retryable": error.retryable})
-                print(f"capture failed {row['url'][:90]}: {error.kind}", flush=True)
-            except Exception as error:
-                store.attempt("capture", row["id"], "failed", metadata={"error": f"{type(error).__name__}: {str(error)[:300]}"})
-                print(f"capture failed {row['url'][:90]}: {type(error).__name__}", flush=True)
-            store.db.commit()
+        try:
+            for i, future in enumerate(futures.as_completed(pending), 1):
+                row = pending[future]
+                try:
+                    body, text, metadata, status, used, cooldown = future.result()
+                except HostLimited as error:
+                    print(f"capture deferred {row['url'][:90]}: {error} is rate limiting or cooling down", flush=True)
+                    continue
+                except CaptureFailure as error:
+                    with store.db:
+                        store.attempt("capture", row["id"], "failed", metadata={
+                            "error": str(error), "tries": error.tries, "retryable": error.retryable, **error.cooldown})
+                    print(f"capture failed {row['url'][:90]}: {error.kind}", flush=True)
+                else:
+                    state = "succeeded" if status < 400 and len(text) > 150 else "partial" if status < 400 else "failed"
+                    with store.db:
+                        cid = store.capture(row["id"], "direct_http", body, text, metadata, status, state)
+                        store.attempt("capture", row["id"], state, metadata={
+                            "capture_id": cid, "characters": len(text), "status": status, "tries": used, **cooldown})
+                    print(f"capture {i}/{len(rows)} {status} {len(text)} chars {row['url'][:100]}", flush=True)
+        finally:
+            for future in pending:
+                future.cancel()
 
 
 def provider_extract(urls):
