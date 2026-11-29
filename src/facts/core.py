@@ -1025,8 +1025,9 @@ def repair_truncated(store, topic='all'):
 
 
 def status(store):
+    from .extraction import queue_counts
     report = {"generated_at": now(), "topics": {}}
-    for topic in store.db.execute("SELECT id FROM topics"):
+    for topic in store.db.execute("SELECT id FROM topics").fetchall():
         t = topic[0]
         report["topics"][t] = {
             "searches": dict(store.db.execute("SELECT state,count(*) FROM searches WHERE topic=? GROUP BY state", (t,)).fetchall()),
@@ -1034,6 +1035,8 @@ def status(store):
             "items": dict(store.db.execute("SELECT kind,count(*) FROM items WHERE topic=? GROUP BY kind", (t,)).fetchall()),
             "captures": dict(store.db.execute("SELECT c.level,count(DISTINCT c.id) FROM captures c JOIN topic_sources t ON t.source=c.source WHERE t.topic=? GROUP BY c.level", (t,)).fetchall()),
             "extraction_jobs": dict(store.db.execute("SELECT state,count(*) FROM extraction_jobs WHERE topic=? GROUP BY state", (t,)).fetchall()),
+            # `queued` above includes jobs no run will send; this says how many the next run can.
+            "extraction_queue": queue_counts(store.db, t),
             "datasets": store.db.execute("SELECT count(*) FROM datasets WHERE topic=?", (t,)).fetchone()[0],
             "dataset_rows": sum(json.loads(r[0]).get('row_count',0) for r in store.db.execute('SELECT payload FROM datasets WHERE topic=?',(t,))),
             "followup_queries": store.db.execute("SELECT count(*) FROM followups WHERE topic=?", (t,)).fetchone()[0]}

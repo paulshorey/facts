@@ -102,3 +102,53 @@ def test_project_errors_keep_their_builtin_bases():
     with pytest.raises(ValueError): raise FactsError('x')
     assert issubclass(FactsError, ProjectError)
     assert not isinstance(ValueError('driver text'), ProjectError)
+
+
+def test_handoff_cli_names_a_snapshot_the_bundle_does_not_hold(saved, monkeypatch):
+    root, bundle, _ = saved
+    monkeypatch.setattr('sys.argv', ['facts-handoff', 'verify', '--root', str(root), '--bundle', str(bundle), '--snapshot', 'a'*64])
+    with pytest.raises(SystemExit, match='Handoff failed: Artifact object is missing: manifests/a{64}.json'):
+        handoff.main()
+    assert not (root/'storage/diagnostics').exists()
+    with pytest.raises(FileNotFoundError): handoff.load_manifest(bundle, 'a'*64)
+
+
+def test_handoff_manifest_that_is_not_json_is_a_project_error(saved):
+    import hashlib
+    _, bundle, _ = saved
+    raw = b'not json'; snapshot = hashlib.sha256(raw).hexdigest()
+    (bundle/'manifests'/f'{snapshot}.json').write_bytes(raw)
+    with pytest.raises(FactsError, match='not a JSON object'): handoff.load_manifest(bundle, snapshot)
+
+
+def test_postgres_sync_cli_names_a_missing_catalog_and_an_unreadable_receipt(saved, tmp_path, monkeypatch):
+    empty = tmp_path/'empty'; empty.mkdir()
+    monkeypatch.setattr('sys.argv', ['postgres_sync', '--root', str(empty)])
+    with pytest.raises(SystemExit, match='PostgreSQL sync failed: No catalog at storage/catalog.sqlite'):
+        postgres_sync.main()
+    assert list(empty.iterdir()) == []
+    _, bundle, snapshot = saved; root = tmp_path/'restored'; handoff.restore(bundle, snapshot, root)
+    for key, value in {'FACTS_S3_ENDPOINT': 'https://fixture.invalid', 'FACTS_S3_BUCKET': 'evidence',
+                       'FACTS_S3_ACCESS_KEY_ID': 'fixture', 'FACTS_S3_SECRET_ACCESS_KEY': 'fixture'}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr('sys.argv', ['postgres_sync', '--apply', '--root', str(root), '--snapshot', snapshot,
+                                     '--bundle', str(bundle), '--artifact-receipt', str(tmp_path/'absent.json')])
+    with pytest.raises(SystemExit, match='PostgreSQL sync failed: Artifact delivery receipt could not be read'):
+        postgres_sync.main()
+    assert not (root/'storage/diagnostics').exists()
+
+
+def test_modules_behind_the_two_clis_raise_only_project_errors():
+    """A plain ValueError or RuntimeError raised there would reach the operator as a bare class name."""
+    import ast
+    from pathlib import Path
+    import facts
+    plain = []
+    for name in ('handoff', 'artifact_store', 'retention', 'runtime', 'errors',
+                 'postgres_sync', 'postgres_schema', 'postgres_read_model', 'organize_store'):
+        path = Path(facts.__file__).with_name(name + '.py')
+        for node in ast.walk(ast.parse(path.read_text())):
+            target = node.exc.func if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) else None
+            if isinstance(target, ast.Name) and target.id in {'ValueError', 'RuntimeError', 'Exception', 'KeyError', 'TypeError'}:
+                plain.append(f'{name}.py:{node.lineno}')
+    assert plain == []

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from decimal import Decimal
 import json
 import os
+import sqlite3
 from uuid import uuid4
 
 import httpx
@@ -41,12 +42,15 @@ def split_plan(records, jobs):
     return plan
 
 
-def dispatch_rows(store, topic, limit, retry_failed):
-    """Resolve split descendants to their root identity before applying the paid job limit."""
-    db = store.db
+def dispatch_plan(db, topic):
+    """Which jobs the current context, model and prompt can send. Reads only.
+
+    Returns the context digest, the dispatchable job IDs, every job ID whose identity was
+    examined, and split parents whose recorded children do not agree; None for an unknown topic.
+    """
     payload = db.execute("SELECT payload FROM topics WHERE id=?", (topic,)).fetchone()
     if payload is None:
-        return []
+        return None
     digest, _ = core.context_identity(json.loads(payload[0]))
     # A legacy catalog can have several IDs for the same paid work. Reconcile
     # their state at every split depth before choosing a dispatchable copy.
@@ -97,7 +101,43 @@ def dispatch_rows(store, topic, limit, retry_failed):
         state = "failed" if "failed" in states else "queued"
         if state in states:
             current.add(next(row["id"] for row in copies if row["state"] == state))
+    return digest, current, visited, incomplete
 
+
+def queue_counts(db, topic):
+    """Split a topic's `queued` jobs by whether the next `normalize` run could send them.
+
+    Reads only, and uses the selection `dispatch_rows` applies, so it also counts jobs that
+    no run has examined yet. None when the catalog predates the identity tables.
+    """
+    try:
+        plan = dispatch_plan(db, topic)
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):
+            raise
+        return None
+    counts = {"dispatchable": 0, "excluded_by_identity": {}, "attempts_exhausted": 0}
+    if plan is None:
+        return counts
+    _, current, visited, _ = plan
+    for job, attempts in db.execute("SELECT id,attempts FROM extraction_jobs WHERE topic=? AND state='queued'", (topic,)):
+        if attempts >= 2:
+            counts["attempts_exhausted"] += 1
+        elif job in current:
+            counts["dispatchable"] += 1
+        else:
+            reason = "equivalent_job_history" if job in visited else "no_dispatchable_root"
+            counts["excluded_by_identity"][reason] = counts["excluded_by_identity"].get(reason, 0) + 1
+    return counts
+
+
+def dispatch_rows(store, topic, limit, retry_failed):
+    """Resolve split descendants to their root identity before applying the paid job limit."""
+    db = store.db
+    plan = dispatch_plan(db, topic)
+    if plan is None:
+        return []
+    digest, current, visited, incomplete = plan
     states = "('queued','failed')" if retry_failed else "('queued')"
     candidates = db.execute(f"""SELECT j.*,t.payload topic_payload,c.source FROM extraction_jobs j
         JOIN topics t ON t.id=j.topic JOIN captures c ON c.id=j.capture

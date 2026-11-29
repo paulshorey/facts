@@ -15,7 +15,7 @@ import tempfile
 import threading
 from uuid import uuid4
 
-from .artifact_store import DirectoryStore, S3Store, delivery_stop, digest_file, ensure_object, safe_path, verify_object
+from .artifact_store import DirectoryStore, MissingObject, S3Store, delivery_stop, digest_file, ensure_object, safe_path, verify_object
 from .core import ROOT, dumps, now
 from .errors import FactsError, failure_message, ProjectError
 from .runtime import exclusive_writer, writer_lock
@@ -98,7 +98,17 @@ def catalog_artifacts(database):
 
 def load_manifest(bundle, snapshot):
     path = DirectoryStore(bundle).path(manifest_key(snapshot))
-    raw = path.read_bytes(); payload = json.loads(raw)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        # The usual cause is a mistyped --snapshot or the wrong --bundle.
+        raise MissingObject(manifest_key(snapshot)) from None
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        raise FactsError('Handoff manifest is not a JSON object')
     version = payload.get('schema_version')
     if version not in {'handoff.v1', VERSION} or hashlib.sha256(raw).hexdigest() != snapshot:
         raise FactsError('Invalid handoff manifest identity')

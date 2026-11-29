@@ -82,6 +82,8 @@ CURRENCIES = {"EURO": "EUR", "GBP": "GBP"}
 EMPTY_ENTRY = re.compile(r"N/A|None", re.I)
 ATTACHMENT_PREFIX = re.compile(r"See\s+attached\b", re.I)
 SCHEDULE_REFERENCE = re.compile(r"See\s+attached\s+(Schedule\s+\w+)\.?", re.I)
+# Where one copy prints a part or label; two copies of the same filing can differ in these.
+PAGE_LOCATIONS = {"pdf_page", "first_pdf_page", "last_pdf_page", "pages"}
 
 
 def number(text):
@@ -325,7 +327,9 @@ def parse_filing(pdf, filer=FILER):
         if page["printed_page"] is None:
             problems.append(f"PDF page {number_}: no printed page number")
         elif group["printed"] is None:
-            if page["printed_page"] not in {1, number_}:
+            # A sequence opening on printed page N needs N-1 pages before it. More than that is
+            # unnumbered material in front, such as a mirror's cover page, listed as untabulated.
+            if page["printed_page"] != 1 and page["printed_page"] > number_:
                 problems.append(f"PDF page {number_}: printed page {page['printed_page']} does not start a sequence")
         elif (page["printed_page"] != group["printed"] + 1 or number_ != group["pdf"] + 1
               or page["printed_total"] != group["total"]):
@@ -532,9 +536,17 @@ def earlier_items(root, sources, topic):
 
 
 def comparable(parsed):
-    """The filled rows, and per part the blank row count, placeholder text and labels that yield no item."""
-    return [{key: row[key] for key in ("part", "schedule", "pdf_page", "page_row", "number", "section", "cells",
-                                       "status")} for row in parsed["rows"]], parsed["parts"], parsed["labels"]
+    """What a copy says, wherever it prints it: the filled rows in order, and per part the blank
+    row count, placeholder text and labels that yield no item.
+
+    PDF page numbers and positions on the page belong to one copy (a mirror can add a cover page
+    or break pages elsewhere), so they are cited per copy by `row_locator` and not compared here.
+    """
+    rows = [{key: row[key] for key in ("part", "schedule", "number", "section", "cells", "status")}
+            for row in parsed["rows"]]
+    parts = [{key: value for key, value in part.items() if key not in PAGE_LOCATIONS} for part in parsed["parts"]]
+    labels = [{key: value for key, value in label.items() if key not in PAGE_LOCATIONS} for label in parsed["labels"]]
+    return rows, parts, labels
 
 
 def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):

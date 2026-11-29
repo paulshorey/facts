@@ -35,7 +35,7 @@ DEFAULT = {
 
 def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original",
            unruled_last_row=None, beside=None, untitled=None, schedule_part=2, with_schedule=True,
-           page_filer=None, numbered_from_one=False, captions=None):
+           page_filer=None, numbered_from_one=False, captions=None, leading_pages=0):
     """A cover page, one ruled page per form part, a second transactions page and an attached schedule."""
     tables = {**DEFAULT, **(changes or {})}
     order = [key for key in DEFAULT if key[1] is None]
@@ -47,6 +47,9 @@ def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, titl
     total = len(pages) + 1
     with pymupdf.open() as doc:
         doc.set_metadata({"title": title})
+        for _ in range(leading_pages):
+            # A page a republisher puts in front of the filing: no form part, table or page number.
+            doc.new_page(width=792, height=612).insert_text((100, 100), "Republished by a mirror", fontsize=8)
         doc.new_page(width=792, height=612).insert_text((100, 100), f"{oge278e.FILER} cover page", fontsize=8)
         schedule = [((2, "Schedule 1"), tables[(2, "Schedule 1")])] if with_schedule else []
         for position, (key, rows) in enumerate(pages + schedule, 2):
@@ -308,6 +311,37 @@ def test_distinct_copies_must_agree_row_for_row(tmp_path):
     with pytest.raises(ValueError, match="disagree"):
         run(root, collect=True)
     assert items(root) == []
+
+
+def test_copy_with_an_added_leading_page_agrees_and_is_cited_by_its_own_pages(tmp_path):
+    shifted = oge278e.parse_filing(filing(leading_pages=1))
+    assert shifted["problems"] == []
+    assert shifted["untabulated_pages"][0] == {"first_pdf_page": 1, "last_pdf_page": 2, "label": "no table header"}
+    assert oge278e.comparable(shifted) == oge278e.comparable(oge278e.parse_filing(filing()))
+    root = catalog(tmp_path / "shifted", (OFFICIAL, filing()), (MIRROR, filing(leading_pages=1)))
+    result = run(root, collect=True)
+    assert result["comparison"]["distinct_pdfs"] == 2 and result["collected_items"] == 14
+    trade = next(item for item in items(root) if "row 3 · TESLA INC" in item["title"])
+    first, second = (ref["locator"] for ref in trade["references"])
+    assert (first["pdf_page"], second["pdf_page"]) == (9, 10)
+    assert (first["printed_page"], first["page_row"], first["bbox"]) == (second["printed_page"], second["page_row"], second["bbox"])
+    # The shifted copy can also be the cited one.
+    root = catalog(tmp_path / "official-shifted", (OFFICIAL, filing(leading_pages=1)), (MIRROR, filing()))
+    assert run(root, collect=True)["collected_items"] == 14
+    # Page positions are not compared; what the rows say still is.
+    altered = filing({(9, None): [["1.", "Rolex", "New York, New York", "Ten (10) US Open Tickets", "$52,000.00"]]},
+                     leading_pages=1)
+    root = catalog(tmp_path / "differs", (OFFICIAL, filing()), (MIRROR, altered))
+    with pytest.raises(ValueError, match="disagree"):
+        run(root, collect=True)
+    assert items(root) == []
+
+
+def test_form_starting_after_its_first_printed_pages_is_a_problem():
+    # Printed page 4 on PDF page 2: two pages of the form are missing in front of it.
+    numbers = {position: position + 2 for position in range(2, 13)}
+    problems = oge278e.parse_filing(filing(page_numbers=numbers))["problems"]
+    assert "PDF page 2: printed page 4 does not start a sequence" in problems
 
 
 def test_each_copy_is_cited_by_its_own_printed_page(tmp_path):
