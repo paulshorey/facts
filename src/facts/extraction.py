@@ -50,7 +50,7 @@ def collect(store, topic, limit, workers, *, maximum, input_rate, output_rate, r
                     row = next(rows, None)
                     if row is None: exhausted=True; break
                     text=store.read(row['text_artifact'])
-                    context={k:v for k,v in json.loads(row['topic_payload']).items() if k!='searches'}
+                    context=core.extraction_context(json.loads(row['topic_payload']))
                     body=core.extraction_body(text,context)
                     charge=reservation(body,input_rate,output_rate)
                     if reserved+charge>ceiling:

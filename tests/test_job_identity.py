@@ -1,0 +1,159 @@
+import fcntl
+import json
+
+import pytest
+
+from facts import cli, core, triage
+
+TOPIC = {"schema_version": "topic.v1", "slug": "topic", "title": "Title", "request": "Collect figures",
+         "date_from": "2025-01-20", "date_to": "2026-10-16", "languages": ["en"],
+         "searches": [{"family": "one", "objective": "o", "search_queries": ["q"]}]}
+TEXT = "".join(f"Line {i} reports a figure of {i} dollars.\n" for i in range(900))
+
+
+def set_topic(store, **changes):
+    topic = {**TOPIC, **changes}
+    store.db.execute("INSERT INTO topics VALUES ('topic',?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", (core.dumps(topic),))
+    store.db.commit()
+    return topic
+
+
+def add_capture(store, url, text=TEXT):
+    return store.capture(store.source("topic", url), "direct_http", url.encode(), text)
+
+
+def legacy_catalog(tmp_path, states=("succeeded", "split", "deferred")):
+    """Jobs as the previous queue wrote them: ID hashed from the whole topic payload, no identity row."""
+    store = core.Store(tmp_path)
+    set_topic(store)
+    capture = add_capture(store, "https://example.com/a")
+    payload = store.db.execute("SELECT payload FROM topics").fetchone()[0]
+    for index, (_, _, chunk) in enumerate(core.chunks(TEXT)):
+        artifact = store.put(chunk)
+        job = core.ident("extract", "topic", payload, capture, index, artifact, core.PROMPT_VERSION, core.MODEL)
+        store.db.execute("INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version,state) VALUES (?,?,?,?,?,?,?)",
+                         (job, "topic", capture, index, artifact, core.PROMPT_VERSION, states[index % len(states)]))
+    store.db.commit()
+    return store
+
+
+def jobs(store):
+    return {tuple(r) for r in store.db.execute("SELECT id,state FROM extraction_jobs")}
+
+
+def test_existing_jobs_are_recognized_and_search_or_window_edits_queue_nothing(tmp_path):
+    store = legacy_catalog(tmp_path)
+    before = jobs(store)
+    assert len(before) > 2
+    assert core.queue_extraction(store, "topic") == 0
+    assert jobs(store) == before
+    assert {r[0] for r in store.db.execute("SELECT basis FROM extraction_identities")} == {"adopted"}
+    assert store.db.execute("SELECT count(*) FROM extraction_identities").fetchone()[0] == len(before)
+    set_topic(store, searches=TOPIC["searches"] + [{"family": "two", "objective": "o2", "search_queries": ["q2"]}])
+    assert core.queue_extraction(store, "topic") == 0
+    set_topic(store, date_to="2026-12-31")
+    assert core.queue_extraction(store, "topic") == 0
+    assert jobs(store) == before
+
+
+def test_new_jobs_keep_one_identity_until_the_request_context_changes(tmp_path):
+    store = core.Store(tmp_path)
+    set_topic(store)
+    add_capture(store, "https://example.com/a")
+    count = core.queue_extraction(store, "topic")
+    assert count == len(list(core.chunks(TEXT))) == len(jobs(store))
+    set_topic(store, date_to="2027-01-01", searches=[])
+    assert core.queue_extraction(store, "topic") == 0
+    # Only a capture without jobs adds work.
+    add_capture(store, "https://example.com/b", "Another source. " * 100)
+    assert core.queue_extraction(store, "topic") == 1
+    # The request text is sent with every chunk, so changing it is new work for all of them.
+    set_topic(store, request="Collect something else")
+    assert core.queue_extraction(store, "topic") == count + 1
+    assert core.queue_extraction(store, "topic") == 0
+    assert store.db.execute("SELECT count(*) FROM extraction_contexts").fetchone()[0] == 2
+    contexts = [json.loads(r[0]) for r in store.db.execute("SELECT context FROM extraction_contexts")]
+    assert all("searches" not in c and "date_to" not in c for c in contexts)
+
+
+def test_dispatch_context_is_the_topic_without_searches():
+    assert core.extraction_context(TOPIC) == {k: v for k, v in TOPIC.items() if k != "searches"}
+    assert core.context_identity(TOPIC)[0] == core.context_identity({**TOPIC, "searches": [], "date_to": None})[0]
+    assert core.context_identity(TOPIC)[0] != core.context_identity({**TOPIC, "date_from": None})[0]
+
+
+def test_legacy_job_reserved_under_another_model_is_not_this_models_work(tmp_path):
+    store = legacy_catalog(tmp_path, states=("succeeded",))
+    job = store.db.execute("SELECT id FROM extraction_jobs ORDER BY chunk LIMIT 1").fetchone()[0]
+    store.attempt("normalize_reservation", job, "reserved", metadata={"model": "another/model"})
+    store.db.commit()
+    assert core.queue_extraction(store, "topic") == 1
+    assert store.db.execute("SELECT model FROM extraction_identities WHERE job=?", (job,)).fetchone()[0] == "another/model"
+
+
+def test_plan_reads_a_legacy_catalog_without_writing(tmp_path):
+    store = legacy_catalog(tmp_path)
+    store.db.execute("DROP TABLE extraction_identities"); store.db.execute("DROP TABLE extraction_contexts")
+    store.db.commit(); store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); store.db.close()
+    catalog = tmp_path / "storage/catalog.sqlite"
+    before = catalog.read_bytes()
+    reader = triage.CatalogReader(tmp_path)
+    planned = [e for e in core.plan_extraction(reader, "topic") if "job" in e]
+    reader.db.close()
+    assert planned and not any(e["new"] for e in planned)
+    assert catalog.read_bytes() == before
+
+
+@pytest.fixture
+def busy_root(tmp_path, monkeypatch):
+    """A catalog whose writer lock another open file description holds."""
+    store = core.Store(tmp_path)
+    set_topic(store)
+    capture = add_capture(store, "https://example.com/a")
+    store.item("topic", store.db.execute("SELECT id FROM sources").fetchone()[0], capture, {"kind": "fact", "title": "Saved fact"}, {"type": "fixture"})
+    store.db.commit(); store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); store.db.close()
+    (tmp_path / "topics").mkdir()
+    (tmp_path / "topics/new.json").write_text(json.dumps({**TOPIC, "slug": "new"}))
+    (tmp_path / "storage/locks").mkdir()
+    monkeypatch.setattr("facts.core.ROOT", tmp_path)
+    with (tmp_path / "storage/locks/collector.lock").open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield tmp_path
+
+
+def tree(root):
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if not p.name.endswith(("-wal", "-shm")))
+
+
+@pytest.mark.parametrize("command", ["status", "items", "sources"])
+def test_read_commands_run_under_a_held_writer_lock_and_write_nothing(busy_root, monkeypatch, capsys, command):
+    def forbidden(*args): raise AssertionError("read command constructed the writing Store")
+    monkeypatch.setattr(cli, "Store", forbidden)
+    catalog = busy_root / "storage/catalog.sqlite"
+    before, files = catalog.read_bytes(), tree(busy_root)
+    monkeypatch.setattr("sys.argv", ["facts", command])
+    cli.main()
+    output = capsys.readouterr().out
+    assert catalog.read_bytes() == before and tree(busy_root) == files
+    if command == "status":
+        # The unloaded topic file is not applied by a status call.
+        assert list(json.loads(output)["topics"]) == ["topic"]
+    elif command == "items":
+        assert json.loads(output)["title"] == "Saved fact"
+    else:
+        assert json.loads(output)["url"] == "https://example.com/a"
+
+
+def test_writing_command_still_refuses_a_held_lock(busy_root, monkeypatch):
+    monkeypatch.setattr("facts.runtime.ROOT", busy_root)
+    monkeypatch.setattr("sys.argv", ["facts", "export"])
+    with pytest.raises(RuntimeError, match="Another collector/backup writer"):
+        cli.main()
+
+
+def test_read_command_on_a_root_without_catalog_creates_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr("facts.core.ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["facts", "status"])
+    with pytest.raises(SystemExit, match="facts init"):
+        cli.main()
+    assert list(tmp_path.iterdir()) == []

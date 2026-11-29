@@ -106,14 +106,29 @@ responses with an invalid extraction schema remain explicit failed jobs. Storage
 may finish, but no replacement request is launched. No sync/crawl/batch loop is
 started on failure. Truncated outputs split into smaller tasks; all original input
 and failed output artifacts remain available. `repair-truncated` also splits
-older failed attempts. Topic definition changes create new extraction contexts.
+older failed attempts.
+
+A queued chunk is the same job while its topic, capture, chunk text, prompt
+version, model and request context are unchanged. The request context is the
+topic file without `searches` (never sent to the model) and `date_to` (it ends the
+collection window; the prompt excludes only pre-period events). Adding or editing
+search families, or moving `date_to`, therefore queues nothing for chunks that
+already have a job. Changing `title`, `request`, `date_from` or `languages` is a new
+context and queues every current chunk again, bounded as always by `--limit` and
+`--max-cost-usd`. Each job's identity is stored in `extraction_identities`, and
+each context in `extraction_contexts`. Jobs queued before identities were stored
+are adopted on the next queue run with the context current at that time; their
+IDs and item IDs do not change.
 
 The SQLite catalog remains the local collection journal; the dedicated development
 PostgreSQL database receives explicit verified mirror imports. Supported mutating
 entrypoints and backup share one nonblocking, reentrant, collector-wide file lock
 at `storage/locks/collector.lock`. Run one writer per collector root on one host;
 different topics/stages no longer run concurrently with backup. Low-level direct
-`Store` mutations remain the caller's responsibility. SQLite WAL and local locks
+`Store` mutations remain the caller's responsibility. `status`, `items` and
+`sources` open the catalog read-only: they take no lock, run during a collection
+run, and neither create the catalog nor load topic files (`init` and the writing
+commands do). SQLite WAL and local locks
 do not provide distributed ownership. Stage commands finish a finite batch; no recurring schedule
 or always-on daemon is installed.
 
