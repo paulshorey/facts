@@ -442,8 +442,9 @@ def scan(pdf):
         if table:
             table.close()
             table, ended = None, table
-        if ended and ended.accepts(line) and ended.coded(line):
-            # Other text interrupted the table; its remaining rows cannot be attributed safely.
+        if ended and ended.coded(line) and (ended.accepts(line) or len(line.tokens) > 1):
+            # Other text interrupted the table, or a row is set in another face; the rows from here
+            # cannot be attributed safely.
             ended.fail("coded row after the schedule ended")
         context.see(line)
     if table:

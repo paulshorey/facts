@@ -75,7 +75,11 @@ def schedules_pdf(leading_pages=0, fault=None):
         cells(opening, 0, 185, ["5", "6", "7"] if fault != "short_row" else ["5", "6"])
         if fault == "interrupted":
             put(opening, 36, 189, "A note interrupts the table.", 8, "tiro")
-        row(opening, 0, 193, "1900", "Budget authority (total) ....", ["5", "6", "1.5" if fault == "decimal" else "7"])
+        if fault == "restyled":
+            for x, text in ((36, "1900"), (57.8, "Budget authority (total) ...."), *zip((230, 265, 298), "567")):
+                put(opening, x, 193, text, BODY, "tiro")  # a row set in another face must not vanish
+        else:
+            row(opening, 0, 193, "1900", "Budget authority (total) ....", ["5", "6", "1.5" if fault == "decimal" else "7"])
 
         # Right panel: another account whose rows share printed heights and codes with the left panel.
         put(opening, 276 + 120, 60, "Trust Funds", 8, "tibo")
@@ -153,7 +157,7 @@ def test_scan_finds_schedules_panels_and_continuations():
     ("account_code", "unrecognized identification code"), ("short_row", "incomplete row"),
     ("decimal", "no stated unit"), ("interrupted", "coded row after the schedule ended"),
     ("caption", "section heading without a colon"), ("columns", "fiscal columns change at continuation"),
-    ("repeated_column", "unrecognized fiscal columns")])
+    ("repeated_column", "unrecognized fiscal columns"), ("restyled", "coded row after the schedule ended")])
 def test_unreadable_schedule_is_reported_not_guessed(fault, reason):
     found = {s.schedule: s for s in appendix_scan.scan(schedules_pdf(fault=fault)).schedules}
     assert any(p.startswith(reason) for p in found[FINANCING].problems)
