@@ -14,6 +14,8 @@ from .postgres_schema import MIRROR_SCHEMA as SCHEMA, migrate
 from . import postgres_read_model
 
 BASE_TABLES = ('topics', 'searches', 'sources', 'captures', 'items', 'datasets', 'extraction_jobs', 'attempts')
+# Stored job identities and their request contexts; absent from catalogs that predate them.
+IDENTITY_TABLES = ('extraction_identities', 'extraction_contexts')
 ORGANIZED_TABLES = ('organized_records', 'organized_entities', 'organized_aliases', 'organized_groups', 'organized_group_history',
                     'organized_memberships', 'organized_relations', 'organized_links', 'organized_coverage',
                     'organized_jobs', 'organized_runs', 'organized_tables', 'organized_mappings')
@@ -22,7 +24,7 @@ SYNC_LOCK = (int.from_bytes(b'fact'), int.from_bytes(b'sync'))
 
 def synchronized_kinds(store):
     present = {row[0] for row in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    return [*BASE_TABLES, 'followups', 'topic_sources', *[table for table in ORGANIZED_TABLES if table in present]]
+    return [*BASE_TABLES, 'followups', 'topic_sources', *[table for table in (*IDENTITY_TABLES, *ORGANIZED_TABLES) if table in present]]
 
 
 @contextlib.contextmanager
@@ -51,17 +53,17 @@ def records(store):
         value=dict(row)
         yield 'topic_sources',ident('membership',value),row['topic'],value
     # Organization is optional and may not have run on a fresh collector.
-    for table in ORGANIZED_TABLES:
+    for table in (*IDENTITY_TABLES, *ORGANIZED_TABLES):
         if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             continue
         keys = [r['name'] for r in sorted(store.db.execute(f'PRAGMA table_info({table})'), key=lambda r:r['pk']) if r['pk']]
         for row in store.db.execute(f'SELECT * FROM {table}'):
             value=dict(row)
-            for key in ['payload','settings','usage','record_ids']:
+            for key in ['payload','settings','usage','record_ids',*(['context'] if table=='extraction_contexts' else [])]:
                 if isinstance(value.get(key),str):
                     value[key]=json.loads(value[key])
             # Composite IDs preserve prior record versions and relation history.
-            rid = value['id'] if keys==['id'] else ident(table, *[value[k] for k in keys])
+            rid = value[keys[0]] if keys==['id'] or table in IDENTITY_TABLES else ident(table, *[value[k] for k in keys])
             yield table,rid,value.get('topic'),value
 
 

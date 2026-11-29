@@ -358,8 +358,10 @@ and mirrors versioned record envelopes into `facts.records`, with topic, kind an
 JSONB indexes. One complete local catalog is authoritative for the synchronized
 kinds in that PostgreSQL target. It stages one consistent SQLite snapshot using
 COPY, upserts current envelopes and deletes remote IDs absent locally in one
-transaction. Present but empty kinds are cleared; optional organization kinds
-missing from an older local schema and unknown remote kinds remain untouched.
+transaction. Present but empty kinds are cleared; optional organization and
+job-identity kinds (`extraction_identities`, keyed by job ID, and
+`extraction_contexts`, keyed by context digest) missing from an older local schema
+and unknown remote kinds remain untouched.
 Historical versions still present locally remain in the mirror. Mirror writers
 serialize; ordinary readers can continue reading the previous committed snapshot.
 Failure rolls back the entire apply, including its deletions. Other database
@@ -437,6 +439,10 @@ a full research backup. Code/dependencies and credentials are restored separatel
 New manifests use `handoff.v2` and declare their original-table inventory. Legacy
 `handoff.v1` inventories are frozen independently of the current writer's table
 list, so adding another preserved table cannot invalidate a published snapshot.
+The job-identity tables `extraction_identities` and `extraction_contexts` are
+fingerprinted, by backup and by `facts.audit`, whenever the catalog has them. A
+catalog that predates them backs up and verifies without them, and each manifest
+is verified against the inventory it declared.
 
 ```bash
 # Replace this placeholder with the digest printed by backup.

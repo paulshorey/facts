@@ -518,3 +518,24 @@ def test_read_model_number_bounds_and_current_group_anchor(tmp_path, postgres):
     assert row == (True,)
     row = postgres.execute("SELECT anchor_id, observation_count FROM research.groups WHERE id=%s", (gid,)).fetchone()
     assert row == (other, 1)
+
+
+def test_sync_mirrors_job_identities_and_leaves_them_alone_when_the_schema_lacks_them(tmp_path, postgres):
+    store = Store(tmp_path); add_topic(store)
+    store.db.execute("INSERT INTO sources VALUES ('source','https://example.com/a',NULL,NULL,'2026-11-28')")
+    store.db.execute("INSERT INTO captures VALUES ('capture','source','direct_http','a','t',200,'ok','2026-11-28','{}')")
+    store.db.execute("INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version) VALUES ('extract-job','topic','capture',0,'t','v1')")
+    store.db.execute("INSERT INTO extraction_identities VALUES ('extract-job','topic','capture',0,'t','v1','model','digest','queued')")
+    store.db.execute("""INSERT INTO extraction_contexts VALUES ('digest','topic','{"title":"Topic"}','2026-11-28')""")
+    store.db.commit()
+    report = postgres_sync.sync_records(store, postgres)
+    assert report["counts"]["extraction_identities"] == 1 and report["counts"]["extraction_contexts"] == 1
+    rows = {(kind, rid): (topic, payload) for kind, rid, topic, payload in postgres.execute(
+        "SELECT kind,id,topic,payload FROM facts.records WHERE kind LIKE 'extraction\\_%%' AND kind<>'extraction_jobs'")}
+    assert rows[("extraction_identities", "extract-job")][1]["context_digest"] == "digest"
+    assert rows[("extraction_contexts", "digest")] == ("topic", {"digest": "digest", "topic": "topic", "context": {"title": "Topic"}, "created": "2026-11-28"})
+    # A catalog that predates the tables is not authoritative for those kinds.
+    store.db.execute("DROP TABLE extraction_identities"); store.db.execute("DROP TABLE extraction_contexts"); store.db.commit()
+    report = postgres_sync.sync_records(store, postgres)
+    assert "extraction_identities" not in report["synchronized_kinds"] and report["deleted_records"] == 0
+    assert postgres.execute("SELECT count(*) FROM facts.records WHERE kind IN ('extraction_identities','extraction_contexts')").fetchone()[0] == 2
