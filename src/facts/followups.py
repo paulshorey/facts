@@ -81,7 +81,7 @@ QUESTION = re.compile(r"^\s*(?:what|which|who|whom|when|where|why|how|is|are|was
 
 def words(text):
     """Distinguishing words of a query or title: case-folded, without request phrasing."""
-    found = re.findall(r"[a-z0-9]+(?:[.\-/][a-z0-9]+)*", text.casefold().replace("’", "'").replace("'s ", " "))
+    found = re.findall(r"[^\W_]+(?:[.\-/][^\W_]+)*", text.casefold().replace("’", "'").replace("'s ", " "))
     # Plurals fold together so "estimates by economists" repeats "economist estimate".
     found = (w[:-3] + "y" if len(w) > 4 and w.endswith("ies") else w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in found)
     return frozenset(w for w in found if w not in FILLER and (len(w) > 1 or w.isdigit()))
@@ -159,7 +159,8 @@ class _Index:
     def key_words(self, tokens):
         weight, default = self.weights.weight, self.weights.default
         ordered = sorted(((weight.get(t, default), t) for t in tokens), key=lambda x: (-x[0], x[1]))
-        spare = (1 - self.threshold) * sum(w for w, _ in ordered) + 1e-9
+        # The margin covers rounding in the running sum below, however long the query.
+        spare = (1 - self.threshold) * sum(w for w, _ in ordered) * (1 + 1e-9) + 1e-9
         taken, held = [], 0.0
         for w, token in ordered:
             taken.append(token)
@@ -213,9 +214,9 @@ def rank(db, topic):
     rows = [{"rowid": r[0], "query": r[1], "origin_source": r[3] or r[2] or f"row:{r[0]}", "words": words(r[1])} for r in stored]
 
     weights = _Weights([row["words"] for row in rows])
-    # Near-duplicate clusters. Each query joins the earliest cluster whose first query
-    # it mostly repeats, or starts one: comparing with that anchor only keeps a chain
-    # of pairwise-similar queries from merging unrelated leads.
+    # Near-duplicate clusters. Each query joins the cluster whose first query it repeats
+    # most closely (the earliest on a tie), or starts one: comparing with that anchor
+    # only keeps a chain of pairwise-similar queries from merging unrelated leads.
     exact, anchors, members = {}, _Index(weights, DUPLICATE_OVERLAP), defaultdict(list)
     for i, row in enumerate(rows):
         key = row["words"] or frozenset([row["query"].casefold()])

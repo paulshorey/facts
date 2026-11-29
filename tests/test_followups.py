@@ -149,6 +149,13 @@ def test_queries_without_distinguishing_words_are_never_promoted(tmp_path):
     assert store.db.execute("SELECT count(*) FROM searches").fetchone()[0] == 1
 
 
+def test_a_query_in_another_script_keeps_its_words_and_is_promoted_once(tmp_path):
+    store = catalog(tmp_path, [("東京都 予算 2026", "a"), ("Presupuesto de México según Hacienda", "b")])
+    assert len(discovery.expand_followups(store, "topic", 5)) == 2
+    assert discovery.expand_followups(store, "topic", 5) == []
+    assert set(dict(store.db.execute("SELECT query,disposition FROM followup_rankings")).values()) == {"already_searched"}
+
+
 def test_a_saved_search_is_found_whatever_else_has_been_searched(tmp_path):
     # The saved query's words are the follow-up's commonest ones; unrelated searches hold its rarest.
     queue = [("rural hospital closure Mississippi Medicaid", "a")] + [(f"rural hospital closure county{i} audit", f"s{i}") for i in range(6)]
