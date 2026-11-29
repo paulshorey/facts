@@ -35,7 +35,7 @@ DEFAULT = {
 
 def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original",
            unruled_last_row=None, beside=None, untitled=None, schedule_part=2, with_schedule=True,
-           page_filer=None, numbered_from_one=False):
+           page_filer=None, numbered_from_one=False, captions=None):
     """A cover page, one ruled page per form part, a second transactions page and an attached schedule."""
     tables = {**DEFAULT, **(changes or {})}
     order = [key for key in DEFAULT if key[1] is None]
@@ -57,7 +57,7 @@ def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, titl
                 page.insert_text((x, y), text, fontsize=5, **options)
 
             printed = (page_numbers or {}).get(position, position) - numbered_from_one
-            put(20, 12, "Filer's Name")
+            put(20, 12, (captions or {}).get(position, "Filer's Name"))
             put(600, 12, "Page Number")
             put(20, 20, (page_filer or {}).get(position, oge278e.FILER))
             if key[1]:
@@ -314,6 +314,15 @@ def test_page_naming_another_filer_stops_collection(tmp_path):
         run(root, collect=True)
     assert items(root) == []
     assert oge278e.parse_filing(filing(page_filer={4: ""}))["problems"] == []
+
+
+def test_page_without_a_located_name_cell_stops_collection(tmp_path):
+    # A name under a caption the reader does not recognize is unchecked, not blank.
+    root = catalog(tmp_path, (OFFICIAL, filing(captions={9: "Name of Filer"}, page_filer={9: "Jane Q. Public"})))
+    assert "PDF page 9: the filer name cell was not found" in run(root)["problems"]
+    with pytest.raises(ValueError, match="nothing was saved"):
+        run(root, collect=True)
+    assert items(root) == []
 
 
 def test_lone_entry_outside_the_first_column_is_not_a_placeholder():

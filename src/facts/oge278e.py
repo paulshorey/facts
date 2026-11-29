@@ -195,6 +195,7 @@ def read_page(page, pdf_page):
     lines = top.split("\n")
     start = next((i for i, line in enumerate(lines) if "Filer's Name" in line), None)
     end = next(i for i, line in enumerate(lines) if re.match(r"Part \d+: ", line))
+    result["filer_name"] = None
     if start is not None and start < end:
         name = re.sub(r"Filer's Name|(?:Schedule|Exhibit) \w+ for Part \d+|Page|Number|\d+ of \d+|\bI\b", " ", " ".join(lines[start:end]))
         result["filer_name"] = " ".join(name.split())
@@ -308,9 +309,12 @@ def parse_filing(pdf, filer=FILER):
             continue
         if page["attachment"] and page["attachment_part"] != layout.part:
             problems.append(f"PDF page {number_}: {page['attachment']} is printed for Part {page['attachment_part']}")
-        if page.get("filer_name", "") not in {filer, ""}:
+        if page["filer_name"] is None:
+            # A name cell the reader cannot locate is not a blank one: the page's filer is unchecked.
+            problems.append(f"PDF page {number_}: the filer name cell was not found")
+        elif page["filer_name"] not in {filer, ""}:
             # A blank name cell is tolerated; any other name means the page belongs to another filing.
-            problems.append(f"PDF page {number_}: the filer name cell reads {page.get('filer_name')!r}")
+            problems.append(f"PDF page {number_}: the filer name cell reads {page['filer_name']!r}")
         if page.get("part_title") != layout.name:
             problems.append(f"PDF page {number_}: part title {page.get('part_title')!r} differs from the form")
         # Page continuity is checked separately for the form and each attached schedule.

@@ -917,8 +917,8 @@ date, transaction type, EIF entry or amount the reader does not recognize.
 Blank numbered rows of the form and rows that state only `N/A` or
 `See attached Schedule 1` yield no item. `rows_total` counts filled rows only;
 `rows_blank` and `rows_placeholder` report the others beside it. A table page
-whose filer name cell names someone else stops collection, and a blank name
-cell is tolerated. A copy with different bytes is cited by its own printed
+whose filer name cell names someone else, or cannot be located, stops
+collection. A blank name cell is tolerated. A copy with different bytes is cited by its own printed
 page numbers and row bounds.
 
 Each item keeps the part, schedule, account label, printed row number, printed
