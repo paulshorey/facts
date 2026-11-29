@@ -87,13 +87,18 @@ def test_cell_saved_by_another_command_is_not_saved_twice(pilot, expression, add
     def items():
         with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
             return dict(db.execute("SELECT id, payload FROM items"))
-    before = items()
+    def stored():
+        with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
+            rows = db.execute("SELECT count(*) FROM sources").fetchone() + db.execute("SELECT count(*) FROM captures").fetchone()
+        return rows, sorted(p.name for p in (pilot / "storage/objects").rglob("*") if p.is_file())
+    before, held = items(), stored()
     if added:
         appendix.run(pilot, collect=True)
         appendix.run(pilot, collect=True)
     else:
         with pytest.raises(ValueError, match=f"row {code}, 2027 est.: saved 9, read 8"):
             appendix.run(pilot, collect=True)
+        assert stored() == held     # the chapter fetched for this run is not kept either
     after = items()
     assert len(after) == 1 + added and after[earlier] == before[earlier]
     cells = [json.loads(raw)["references"][0]["locator"] for raw in after.values()]

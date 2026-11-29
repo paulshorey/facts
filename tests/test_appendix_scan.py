@@ -286,8 +286,23 @@ def test_page_without_a_number_in_the_chapter_leaves_its_schedules_unresolved(tm
     result = appendix.run_schedules(root, ["2-3"], collect=True)
     assert {(u["schedule"], u["printed_page"], u["status"]) for u in result["unresolved"]} == {
         (FINANCING, 7, "second copy unreadable"), (OBJECTS, 7, "second copy unreadable"),
-        ("Employment Summary", None, "missing from full volume"), (LOANS, None, "missing from full volume")}
+        ("Employment Summary", None, "missing from full volume"), (LOANS, None, "missing from full volume"),
+        # The full volume numbers that page, so its schedules there are listed from its side as well.
+        ("Employment Summary", 8, "missing from second copy"), (LOANS, 8, "missing from second copy")}
     assert not saved_items(root)
+
+
+def test_unnumbered_page_in_place_of_the_last_still_lists_its_schedules(tmp_path, monkeypatch):
+    # The page count matches and the stand-in has no number to compare, so the extent check passes.
+    with pymupdf.open(stream=without_page(schedules_pdf(), 1), filetype="pdf") as doc:
+        doc.new_page(width=612, height=792)
+        copy = doc.tobytes()
+    root = collector(tmp_path, save_chapter=False)
+    monkeypatch.setattr(appendix, "retrieve", lambda url: (copy, "", {"format": "pdf"}, 200))
+    result = appendix.run_schedules(root, ["2-3"], collect=True)
+    assert result["chapters"][0]["status"] == "compared"
+    assert {(u["schedule"], u["status"]) for u in result["unresolved"] if u["printed_page"] == 8} == {
+        ("Employment Summary", "missing from second copy"), (LOANS, "missing from second copy")}
 
 
 def test_second_copy_is_fetched_only_when_collecting(tmp_path, monkeypatch):
