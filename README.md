@@ -33,8 +33,11 @@ Three rules hold everywhere:
 
 - **Nothing is restarted or deleted to make progress.** Every command saves
   incremental results; rerun it to continue. Raw captures, model outputs, earlier
-  record versions and failed attempts are kept. The one command that deletes is
-  `facts-handoff prune --apply`, which removes old snapshots and exports.
+  record versions and failed attempts are kept. The one command that deletes
+  local files is `facts-handoff prune --apply`, which removes old snapshots and
+  exports. In a PostgreSQL mirror, `facts.postgres_sync --apply` deletes records
+  that the local catalog no longer holds
+  ([details](#import-to-postgresql)).
 - **One writer per collector root on one host.** Writing commands and backup
   share a lock; `status`, `items`, `sources` and every preview read without it
   ([details](#reading-the-catalog-and-the-writer-lock)).
@@ -103,7 +106,10 @@ with `other` fails `facts init` and every command that loads the topic files
 (`search`, `capture`, `fallback`, `normalize`, `repair-truncated`, `export`, `import`,
 `refresh --open` and `facts.datasets`); so does a topic file that cannot be parsed.
 `organize`, `facts.discovery`, the `refresh` preview and `capture --refetch` read
-only the selected topic's file and fail for that topic alone. The checked-out topic
+only the selected topic's file and fail for that topic alone. `capture --dry-run`,
+`organize --dry-run`, `export --organized` and `facts.discovery preview` read
+the catalog and do not check the topic files, so a clean preview does not show
+that the file is valid. The checked-out topic
 file is authoritative, so settings apply without first reloading topics into the
 catalog. A new topic works with no `collection` block and improves when given one.
 
@@ -491,9 +497,13 @@ items and follow-ups it yields name that artifact.
 
 - Each entry of `sources` becomes a source of family `agent-import` with an
   `agent_packet` capture and a headline item. Every entry must have a `url`: one
-  without the key stops the import before anything is committed, while a URL the
-  collector rejects (not public HTTP(S)) is skipped. Without a `sources` list,
-  every object in the packet that has an HTTP `url` is used.
+  without the key stops the import before any of the packet's catalog rows are
+  committed (the reloaded topic files and the packet's object files are already
+  saved), while a URL that is not HTTP(S), has no host or carries credentials is
+  skipped. The import does not resolve the host; the public-address check runs
+  when `capture` fetches the URL. When `sources` is missing or empty, every
+  object anywhere in the packet that has an HTTP `url` is used, entries of
+  `datasets` and `items` included.
 - Each entry of `items` that has a title becomes an item with a
   `structured_packet_item` locator. Its source is the first of `citation_url`,
   `source_url`, `url`, the first of `source_urls`, or the `sources` entry named by
@@ -552,7 +562,8 @@ values use decimal arithmetic; numeric table values are stored in typed Parquet.
 # Truly read-only: no schema changes, jobs or provider calls.
 .venv/bin/facts organize --topic all --dry-run
 
-# 100 prose items stratified by topic/import origin, plus retained tables.
+# Semantic stage limited to 100 prose items stratified by topic/import origin;
+# tables and the deterministic adaptation still cover every selected item.
 .venv/bin/facts organize --topic all --pilot --max-cost-usd 10
 
 # Resume/process the current corpus. Unchanged successful inputs use caches.
@@ -676,7 +687,9 @@ Portable bundles default to `storage/handoffs/`. SQLite's backup API creates a
 consistent catalog snapshot; files are copied into a deduplicated object pool.
 The manifest records original relative paths, SHA-256, byte sizes and original
 table fingerprints. Prior backup directories, locks, live SQLite companions,
-hidden files and credentials are excluded. Run while collection/export stages are
+hidden files and files named `.env*` or ending in `.env`, `.pem` or `.key` are
+excluded. Any other file under `storage/`, `exports/` or `topics/` is copied
+whatever it contains, so keep credentials out of those folders. Run while collection/export stages are
 idle: changing files fail verification instead of producing a completed manifest.
 The manifest must include every catalog-referenced artifact, including historical
 records, search and extraction inputs/outputs, attempt artifacts, and raw packet
@@ -825,7 +838,8 @@ dot-prefixed file under `storage/diagnostics/` (list it with `ls -a`), which is
 ignored by Git and excluded from snapshots. Treat those files as private and delete
 them when done. No file is saved when the root has no `storage/` folder or when
 `storage` or `storage/diagnostics` is a symlink, and the message says so. `prune`
-without `--apply` promises no writes, so it prints the class alone.
+without `--apply` promises no writes, so it saves no file and prints one line
+naming the class and saying that nothing was deleted.
 
 ### Find and repair snapshots
 
@@ -858,7 +872,7 @@ and this protocol does not claim provider compare-and-swap semantics.
 ### Retention
 
 Every backup adds a full catalog copy to the bundle's object pool, and every
-organized export is a new folder. `prune` reports what a retention policy would
+organized export whose content differs from an earlier one is a new folder. `prune` reports what a retention policy would
 free; it deletes nothing unless `--apply` is given:
 
 ```bash
@@ -924,8 +938,10 @@ root's imports depend on.
   .venv/bin/python -m facts.postgres_sync --migrate
 ```
 
-The command above reports local record counts and the kinds an apply would
-reconcile; it does not connect to PostgreSQL. `--apply` creates the `facts` schema
+Without a flag, the command reports local record counts and the kinds an apply
+would reconcile; it does not connect to PostgreSQL. `--migration-status` and
+`--migrate` connect to `FACTS_DATABASE_URL`, and `--migrate` applies pending
+schema changes. `--apply` creates the `facts` schema
 and mirrors versioned record envelopes into `facts.records`, with topic, kind and
 JSONB indexes. One complete local catalog is authoritative for the synchronized
 kinds in that PostgreSQL target. It stages one consistent SQLite snapshot using
@@ -1265,8 +1281,8 @@ CREW; `oge278e.URLS`). Items cite the OGE capture first and the others as
 additional references. Captures with the same bytes confirm the file and cannot
 cross-check a reading, and the output says so in `comparison`. If a
 capture differs in bytes, each distinct PDF is parsed separately and collection
-stops unless they agree row for row, including the blank rows, placeholders
-and labels that yield no item. The comparison covers what the rows say and their
+stops unless they agree row for row on the filled rows and, per part, on the
+number of blank rows, the placeholders and the labels that yield no item. The comparison covers what the rows say and their
 order: part, schedule, printed row number, account label, cells and status. It
 does not cover where a copy prints them, so a mirror that adds a cover page or
 breaks pages elsewhere still agrees, and each copy must pass the structural
@@ -1286,7 +1302,10 @@ Pages without a form table (a cover page, exhibits, instructions) are not read;
 the output lists them under `untabulated_pages`. The default JSON carries only
 the unresolved rows and `--rows` carries every filled row, parsed or unresolved;
 `--part N` and `--page N` narrow either list to one form part or one PDF page.
-Blank numbered rows and placeholders are counted and never listed.
+They filter only that list: the part summaries, labels and `untabulated_pages`
+still cover the whole filing, and `--collect` saves every parsed row. Blank
+numbered rows are counted per part and never listed; placeholder text is listed
+per part under `placeholders`.
 
 ## Coverage and manual recovery
 
