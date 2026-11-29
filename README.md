@@ -70,7 +70,9 @@ eligible for later runs until it has five recorded `capture` attempts; an
 attempt is one run. When a host keeps answering 429, or asks for a wait longer
 than 30 seconds, its remaining sources are left for a later run without being
 charged an attempt. A requested wait is remembered across runs, for at most a
-day, and that host's sources are skipped until it passes. When a host keeps
+day, even if the response body times out after the headers arrive. That host's
+sources are skipped until the deadline passes. A local storage failure stops the
+batch and rolls back the affected source's capture and attempt together. When a host keeps
 timing out, its remaining sources get one try each. Other 4xx responses,
 oversized bodies and rejected destinations are final. The last response of each
 run is saved, including HTTP errors, and saved captures are never deleted;
