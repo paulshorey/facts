@@ -233,7 +233,10 @@ def read_page(page, pdf_page):
     body = [w for w in words if (w[1] + w[3]) / 2 >= bands[header][1]]
     result["beside"] = text_lines([w for w in body if (w[1] + w[3]) / 2 < ys[-1]
                                    and not xs[0] <= (w[0] + w[2]) / 2 < xs[-1]])
-    result["outside"] = text_lines([w for w in body if (w[1] + w[3]) / 2 >= ys[-1]])
+    under = [w for w in body if (w[1] + w[3]) / 2 >= ys[-1]]
+    result["outside"] = text_lines(under)
+    # A printed note wraps inside one column; a row the rules lost spreads across several.
+    result["outside_columns"] = len({sum((w[0] + w[2]) / 2 >= edge for edge in xs) for w in under})
     return result
 
 
@@ -340,8 +343,9 @@ def parse_filing(pdf, filer=FILER):
         if any(re.match(r"\d+(?:\.\d+[a-z]?)?\.?(?:\s|$)", line) for line in page["outside"]):
             # A numbered line under the last rule is a row the rules did not enclose.
             problems.append(f"PDF page {number_}: numbered text under the table: {page['outside'][:2]}")
-        elif page["outside"] and not page["outside"][0].startswith("*"):
-            # Only a printed note, which opens with an asterisk, belongs under the table.
+        elif page["outside"] and not (re.match(r"\*[^*\s]", page["outside"][0]) and page["outside_columns"] == 1):
+            # Only a printed note belongs under the table: one asterisk, then text, within one column.
+            # Asset descriptions can open with asterisks too, such as "***CARNIVAL CORP".
             problems.append(f"PDF page {number_}: text under the table is not a note: {page['outside'][:2]}")
         if page["outside"]:
             labels.append({"part": layout.part, "schedule": layout.schedule, "pdf_page": number_,

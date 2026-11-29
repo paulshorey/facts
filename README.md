@@ -1008,7 +1008,7 @@ reference must name a schedule that was read for that part, even when the pointe
 shares a row with other values or the row has no printed number.
 
 The same holds for a table page with a header and no rows, text beside the table, text under its last rule that is
-numbered or is not a note opening with `*`, and a page that names a part or
+numbered or is not a note (one `*`, then text, within one column), and a page that names a part or
 schedule but yields no table. An unnumbered row
 holding only its first text cell is read as an account or section label, not a
 row. Each part's summary lists its distinct labels for review.
