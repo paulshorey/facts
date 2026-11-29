@@ -37,8 +37,10 @@ def main():
     parser.add_argument("--apply", action="store_true", help="triage: defer the planned jobs (default is a dry run)")
     parser.add_argument("--restore", nargs="?", const="all", help="triage: return deferred jobs (optionally one reason) to the queue")
     args = parser.parse_args()
-    if (args.dry_run or args.pilot or args.incremental or args.no_llm or args.model or args.cached_only) and args.command != "organize":
+    if (args.pilot or args.incremental or args.no_llm or args.model or args.cached_only) and args.command != "organize":
         parser.error("Organization processing options require the organize command")
+    if args.dry_run and args.command not in {"organize", "capture"}:
+        parser.error("--dry-run requires organize or capture")
     if args.retry_failed and args.command not in {"organize", "normalize"}:
         parser.error("--retry-failed requires organize or normalize")
     if args.command == "normalize" and (args.topic == "all" or args.limit <= 0 or args.max_cost_usd is None):
@@ -85,7 +87,7 @@ def main():
         return
     if args.command == "triage":
         return triage_command(args)
-    if args.command in {"status", "items", "sources"}:
+    if args.command in {"status", "items", "sources"} or (args.command == "capture" and args.dry_run):
         return reader_command(args)
     return collector_command(args)
 
@@ -101,7 +103,10 @@ def reader_command(args):
     except sqlite3.OperationalError:
         raise SystemExit("No catalog under storage/; run `facts init` first") from None
     with closing(reader.db):
-        if args.command == 'items':
+        if args.command == 'capture':
+            from .core import capture_plan, plan_summary
+            print(json.dumps({"topic": args.topic, "limit": args.limit or 200, **plan_summary(capture_plan(reader.db, args.topic), args.limit or 200)}, indent=2))
+        elif args.command == 'items':
             where=[];params=[]
             if args.topic!='all':where.append('topic=?');params.append(args.topic)
             if args.kind:where.append('kind=?');params.append(args.kind)

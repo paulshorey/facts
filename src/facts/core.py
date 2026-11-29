@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures as futures
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -9,6 +10,7 @@ import re
 import socket
 import sqlite3
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -261,7 +263,9 @@ def search(store, topic="all", limit=0, workers=4):
             store.db.commit()
 
 
-def retrieve(url):
+def retrieve(url, pace=None):
+    """Fetch one public URL. `pace(host)` is an optional context manager entered around every hop;
+    what it yields, if anything, is called with the hop's status and Retry-After header."""
     import trafilatura
     with httpx.Client(timeout=25, headers={"User-Agent": UA}, follow_redirects=False, trust_env=False,
                       limits=httpx.Limits(max_keepalive_connections=0)) as client:
@@ -271,8 +275,12 @@ def retrieve(url):
             target = original.copy_with(host=address)
             # Supported HTTPX extension keeps certificate verification bound to
             # the source host while the socket connects only to its validated IP.
-            with client.stream("GET", target, headers={"Host": original.netloc.decode("ascii")},
-                               extensions={"sni_hostname": original.host}) as response:
+            with contextlib.ExitStack() as hop:
+                report = hop.enter_context(pace(host_key(url))) if pace else None
+                response = hop.enter_context(client.stream("GET", target, headers={"Host": original.netloc.decode("ascii")},
+                                                           extensions={"sni_hostname": original.host}))
+                if report:  # The host's cooldown is published before its slot is released.
+                    report(response.status_code, response.headers.get("retry-after"))
                 if response.is_redirect:
                     url = urljoin(url, response.headers["location"])
                     continue
@@ -287,6 +295,8 @@ def retrieve(url):
                 status = response.status_code
                 metadata = {"url": url, "mime": mime, "status": status}
                 if status >= 400:
+                    if response.headers.get("retry-after"):
+                        metadata["retry_after"] = response.headers["retry-after"]
                     return body, "", metadata, status
                 if "pdf" in mime or body[:5] == b"%PDF-":
                     import pymupdf
@@ -306,22 +316,201 @@ def retrieve(url):
     raise ValueError("redirect limit exceeded")
 
 
+CAPTURE_MAX_ATTEMPTS = 5  # capture runs per source before a transient failure is left alone
+CAPTURE_TRIES = 3         # requests per source within one run
+CAPTURE_MAX_WAIT = 30.0   # longest in-run wait; a host that asks for longer is left for a later run
+CAPTURE_MAX_COOLDOWN = 86400.0  # longest Retry-After honored, so one response cannot shelve a host indefinitely
+
+
+def host_key(url):
+    """One spelling per host (lower case, internationalized names decoded, no trailing dot, compressed
+    IP literals), shared by pacing, cooldowns saved for later runs and planning."""
+    try:
+        host = httpx.URL(url).host
+    except Exception:
+        host = urlsplit(url).hostname or ""
+    host = host.rstrip(".")
+    try:
+        return ipaddress.ip_address(host).compressed
+    except ValueError:
+        return host
+
+
+def transient_status(status):
+    """HTTP statuses worth another direct request; 401/403/404 are answers and go to `fallback`."""
+    return status in (408, 425, 429) or (status is not None and status >= 500)
+
+
+class HostLimited(Exception):
+    """The host is rate limiting or cooling down; the source is left untouched for a later run."""
+
+
+class HostPacer:
+    """Limit concurrent requests per host and space their starts. `defer` pushes a host's next start
+    out; a host that is `limited` or due later than `max_wait` raises HostLimited instead of waiting."""
+    def __init__(self, concurrency=1, delay=1.0, sleep=time.sleep, clock=time.monotonic, max_wait=CAPTURE_MAX_WAIT):
+        self.concurrency, self.delay, self.sleep, self.clock, self.max_wait = concurrency, delay, sleep, clock, max_wait
+        self.lock, self.slots, self.ready = threading.Lock(), {}, {}
+        self.limited, self.failing = set(), set()  # hosts that exhausted a source's tries this run: by 429, by error
+
+    @contextlib.contextmanager
+    def __call__(self, host):
+        with self.lock:
+            slot = self.slots.setdefault(host, threading.BoundedSemaphore(self.concurrency))
+        with slot:
+            while True:
+                with self.lock:
+                    wait = self.ready.get(host, 0) - self.clock()
+                    if host in self.limited or wait > self.max_wait:
+                        raise HostLimited(host)
+                    if wait <= 0:
+                        self.ready[host] = self.clock() + self.delay
+                        break
+                self.sleep(wait)
+            yield lambda status, header: self.report(host, status, header)
+
+    def report(self, host, status, header):
+        """Apply a response's cooldown while the host's slot is still held, so a queued request sees it."""
+        if transient_status(status):
+            self.defer(host, retry_after(header, 2.0))
+
+    def defer(self, host, seconds):
+        with self.lock:
+            self.ready[host] = max(self.ready.get(host, 0), self.clock() + min(seconds, CAPTURE_MAX_COOLDOWN))
+
+
+class CaptureFailure(Exception):
+    def __init__(self, error, tries, retryable):
+        super().__init__(f"{type(error).__name__}: {str(error)[:300]}")
+        self.kind, self.tries, self.retryable = type(error).__name__, tries, retryable
+
+
+def capture_one(url, pacer, tries=CAPTURE_TRIES):
+    """Retrieve with bounded in-run retries of transient outcomes. Returns retrieve()'s tuple plus tries used."""
+    hops = [host_key(url)]
+    def pace(host):
+        hops.append(host)  # A failure belongs to the hop that was being requested, not the starting host.
+        return pacer(host)
+    if hops[0] in pacer.limited:
+        raise HostLimited(hops[0])
+    last = response = None  # `response` is the latest complete answer, kept even if a later try fails.
+    for used in range(1, tries + 1):
+        try:
+            last = retrieve(url, pace=pace)
+        except HostLimited:
+            if last is None:
+                raise
+            used -= 1  # Turned away on a retry: keep the outcome this run already has.
+            break
+        except (httpx.TransportError, httpx.DecodingError, OSError) as error:  # Decoding: an error page can be malformed.
+            last, where, wait = error, hops[-1], None
+        except Exception as error:
+            raise CaptureFailure(error, used, False) from error
+        else:
+            if not transient_status(last[3]):
+                return (*last, used)
+            response = last
+            where = host_key(last[2]["url"])
+            wait = retry_after(last[2].get("retry_after"), None)
+        # Once a host has exhausted one source's tries, its other sources get a single request each.
+        stop = used == tries or where in pacer.limited or where in pacer.failing or (wait is not None and wait > CAPTURE_MAX_WAIT)
+        if stop and isinstance(last, tuple) and last[3] == 429:
+            pacer.limited.add(where)
+        elif stop and not isinstance(last, tuple):
+            pacer.failing.add(where)
+        # The full Retry-After stays on the host; only the fallback backoff is capped to the in-run wait.
+        pacer.defer(where, min(CAPTURE_MAX_WAIT, 2.0 ** used) if wait is None else wait)
+        if stop:
+            break
+    if response is not None:
+        return (*response, used)
+    raise CaptureFailure(last, used, True) from last
+
+
+def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
+    """Which sources a capture run would fetch, and why. Reads only; eligibility comes from saved
+    direct captures and `capture` attempts, so earlier failed responses stay in place."""
+    rows = db.execute("SELECT DISTINCT s.* FROM sources s JOIN topic_sources t ON t.source=s.id"
+                      + ("" if topic == "all" else " WHERE t.topic=?") + " ORDER BY s.rowid", (() if topic == "all" else (topic,))).fetchall()
+    statuses, history = {}, {}
+    for source, status in db.execute("SELECT source,status FROM captures WHERE level='direct_http' ORDER BY acquired,rowid"):
+        statuses.setdefault(source, []).append(status)
+    for target, metadata in db.execute("SELECT target,metadata FROM attempts WHERE stage='capture' ORDER BY started,rowid"):
+        history.setdefault(target, []).append(json.loads(metadata))
+    cooling, current = {}, now()  # Hosts an earlier run was asked to leave alone, and until when.
+    for entries in history.values():
+        for entry in entries:
+            if entry.get("cooldown_until", "") > current:
+                cooling[entry["cooldown_host"]] = max(entry["cooldown_until"], cooling.get(entry["cooldown_host"], ""))
+    fresh, retries, skipped = [], [], {}
+    for row in rows:
+        seen, tried = statuses.get(row["id"], []), history.get(row["id"], [])
+        last = tried[-1] if tried else {"status": seen[-1]} if seen else None
+        # Attempts carry the status too: a response whose body matches an earlier one adds no capture row.
+        seen = seen + [entry["status"] for entry in tried if "status" in entry]
+        if any(not transient_status(status) for status in seen):
+            reason = "captured" if any(status is None or status < 400 for status in seen) else "refused"
+        elif cooling and host_key(row["url"]) in cooling:
+            reason = "host_cooling_down"  # Not charged, and does not take a place within the limit.
+        elif last is None:
+            fresh.append((row, "new")); continue
+        elif "error" in last and not last.get("retryable", not last["error"].startswith("ValueError:")):
+            reason = "permanent_error"
+        elif len(tried) >= max_attempts:
+            reason = "attempts_exhausted"
+        else:
+            reason = "retry_error" if "error" in last else "retry_rate_limited" if last.get("status") == 429 else "retry_server_error"
+            retries.append((len(tried), row, reason)); continue
+        skipped[reason] = skipped.get(reason, 0) + 1
+    retries.sort(key=lambda entry: entry[0])  # stable: fewest earlier attempts first, then catalog order
+    return {"selected": fresh + [(row, reason) for _, row, reason in retries], "skipped": skipped, "cooling": cooling}
+
+
+def plan_summary(plan, limit):
+    limit = len(plan["selected"]) if limit < 0 else limit  # A negative limit selects everything, as SQL LIMIT did.
+    reasons = {}
+    for _, reason in plan["selected"][:limit]:
+        reasons[reason] = reasons.get(reason, 0) + 1
+    return {"selected": min(limit, len(plan["selected"])), "reasons": reasons,
+            "beyond_limit": max(0, len(plan["selected"]) - limit), "skipped": plan["skipped"]}
+
+
+def host_cooldown(metadata, status):
+    """Attempt metadata recording how long the answering host asked to be left alone."""
+    wait = retry_after(metadata.get("retry_after"), None) if transient_status(status) else None
+    if not wait or wait <= 0:
+        return {}
+    until = datetime.now(timezone.utc).timestamp() + min(wait, CAPTURE_MAX_COOLDOWN)
+    return {"cooldown_host": host_key(metadata["url"]), "cooldown_until": datetime.fromtimestamp(until, timezone.utc).isoformat()}
+
+
 @exclusive_writer
-def capture_sources(store, topic="all", limit=200, workers=6):
-    query = "SELECT DISTINCT s.* FROM sources s JOIN topic_sources t ON t.source=s.id WHERE NOT EXISTS (SELECT 1 FROM captures c WHERE c.source=s.id AND c.level='direct_http')"
-    if topic != "all":
-        query += " AND t.topic=?"
-    rows = store.db.execute(query + " ORDER BY s.rowid LIMIT ?", ((limit,) if topic == "all" else (topic, limit))).fetchall()
+def capture_sources(store, topic="all", limit=200, workers=6, *, pacer=None, tries=CAPTURE_TRIES, max_attempts=CAPTURE_MAX_ATTEMPTS):
+    pacer = pacer or HostPacer()
+    plan = capture_plan(store.db, topic, max_attempts)
+    rows = [row for row, _ in plan["selected"][:len(plan["selected"]) if limit < 0 else limit]]
+    print(f"capture plan {dumps(plan_summary(plan, limit))}", flush=True)
+    hosts = {}  # Submit hosts in turn, so workers are not all queued behind one host's pacing.
+    for row in rows:
+        hosts.setdefault(host_key(row["url"]), []).append(row)
+    rows = [group[i] for i in range(max(map(len, hosts.values()), default=0)) for group in hosts.values() if i < len(group)]
+    for host, until in plan["cooling"].items():  # Also holds for a selected source that redirects to such a host.
+        pacer.defer(host, (datetime.fromisoformat(until) - datetime.now(timezone.utc)).total_seconds())
     with futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        pending = {pool.submit(retrieve, row["url"]): row for row in rows}
+        pending = {pool.submit(capture_one, row["url"], pacer, tries): row for row in rows}
         for i, future in enumerate(futures.as_completed(pending), 1):
             row = pending[future]
             try:
-                body, text, metadata, status = future.result()
+                body, text, metadata, status, used = future.result()
                 state = "succeeded" if status < 400 and len(text) > 150 else "partial" if status < 400 else "failed"
                 cid = store.capture(row["id"], "direct_http", body, text, metadata, status, state)
-                store.attempt("capture", row["id"], state, metadata={"capture_id": cid, "characters": len(text), "status": status})
+                store.attempt("capture", row["id"], state, metadata={"capture_id": cid, "characters": len(text), "status": status, "tries": used, **host_cooldown(metadata, status)})
                 print(f"capture {i}/{len(rows)} {status} {len(text)} chars {row['url'][:100]}", flush=True)
+            except HostLimited as error:
+                print(f"capture deferred {row['url'][:90]}: {error} is rate limiting or cooling down", flush=True)
+            except CaptureFailure as error:
+                store.attempt("capture", row["id"], "failed", metadata={"error": str(error), "tries": error.tries, "retryable": error.retryable})
+                print(f"capture failed {row['url'][:90]}: {error.kind}", flush=True)
             except Exception as error:
                 store.attempt("capture", row["id"], "failed", metadata={"error": f"{type(error).__name__}: {str(error)[:300]}"})
                 print(f"capture failed {row['url'][:90]}: {type(error).__name__}", flush=True)
