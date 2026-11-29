@@ -210,7 +210,7 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
         "edition": {"id": current["id"] if current else None, "opened": current["opened"] if current else None,
                     "date_from": definition.get("date_from"), "date_to": date_to, "previous_date_to": since},
         "topic_file_date_to": definition.get("date_to"),
-        "ready_to_open": bool(current) or definition.get("date_to") == date_to,
+        "ready_to_open": current is known[-1] if current else definition.get("date_to") == date_to,
         "searches": {"to_run": len(searches["to_run"]), "after_date": since,
                      "families": [query["family"] for _, query in searches["to_run"]],
                      **{k: v for k, v in searches.items() if k != "to_run"}},

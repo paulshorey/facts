@@ -130,6 +130,8 @@ def test_opening_records_the_window_and_queues_runs_without_touching_earlier_sea
     write_topic(store.root, date_to=NEW)
     with pytest.raises(ValueError, match="later edition"):
         refresh.open_edition(store, "topic", NEW)
+    assert refresh.plan(store, "topic", NEW, check_extraction=False)["ready_to_open"] is False
+    assert refresh.plan(store, "topic", "2026-11-25", check_extraction=False)["ready_to_open"] is True
     write_topic(store.root, date_to="2026-11-25")
     assert store.db.execute("SELECT previous_date_to FROM editions WHERE date_to='2026-11-25'").fetchone()[0] == NEW
 

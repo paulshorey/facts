@@ -44,7 +44,7 @@ def main():
         parser.error("--open/--search require refresh")
     if args.refetch and args.command != "capture":
         parser.error("--refetch requires capture")
-    if args.refetch and args.date_to and not args.dry_run:
+    if args.refetch and args.date_to is not None and not args.dry_run:
         parser.error("capture --refetch fetches for the open edition; omit --date-to (it only previews with --dry-run)")
     if (args.command == "refresh" or args.refetch) and args.topic == "all":
         parser.error("refresh and capture --refetch require one --topic")
