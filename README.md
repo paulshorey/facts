@@ -903,7 +903,8 @@ header of every page against the form part, the `Page N of M` sequence of the
 form and of the attached Schedule 1, the order of the parts and the printed row
 numbers. Numbering restarts only under a new printed account label. Any of
 these disagreements stops `--collect` before an item is saved. A printed attachment
-reference must name a schedule that was read for that part.
+reference must name a schedule that was read for that part, even when the pointer
+shares a row with other values or the row has no printed number.
 
 The same holds for text beside the table, numbered text under its last rule,
 and a page that names a part or schedule but yields no table. An unnumbered row

@@ -338,8 +338,16 @@ def parse_filing(pdf, filer=FILER):
                    "cells": dict(zip(layout.columns, texts)), "fields": dict(zip(layout.fields, texts[1:])),
                    "bbox": raw["bbox"], "crossing": raw["crossing"]}
             filled = [text for text in texts[1:] if text]
+            # A pointer can share its row with another value or appear without a printed number.
+            attachments = [entry for entry in filled if ATTACHMENT_PREFIX.match(entry)]
+            for entry in attachments:
+                reference = SCHEDULE_REFERENCE.fullmatch(entry)
+                if reference:
+                    schedule_references.append((layout.part, " ".join(reference[1].split())))
+                else:
+                    problems.append(f"PDF page {number_}: unrecognized attachment reference {entry!r}")
             if (key in SECTIONED and not texts[0] and len(filled) == 1 and texts[1] and not extra
-                    and not raw["crossing"]):
+                    and not raw["crossing"] and not attachments):
                 # An unnumbered row holding only its first text cell is a printed account or section label.
                 text = filled[0]
                 note = text.startswith("*")
@@ -349,17 +357,8 @@ def parse_filing(pdf, filer=FILER):
                     run.update(section=text, fresh=True)
                 continue
             blank = bool(texts[0]) and not filled and not extra
-            placeholder = False
-            if texts[0] and len(filled) == 1 and not extra:
-                entry = filled[0]
-                placeholder = bool(EMPTY_ENTRY.fullmatch(entry))
-                if ATTACHMENT_PREFIX.match(entry):
-                    placeholder = True
-                    reference = SCHEDULE_REFERENCE.fullmatch(entry)
-                    if reference:
-                        schedule_references.append((layout.part, " ".join(reference[1].split())))
-                    else:
-                        problems.append(f"PDF page {number_}: unrecognized attachment reference {entry!r}")
+            placeholder = bool(texts[0] and len(filled) == 1 and not extra
+                               and (attachments or EMPTY_ENTRY.fullmatch(filled[0])))
             reasons = (["no printed row number"] if not texts[0] else
                        [] if placeholder or blank else check_row(layout, row))
             if extra:

@@ -327,6 +327,19 @@ def test_attachment_reference_spelling(tmp_path):
     assert items(unrecognized) == []
 
 
+@pytest.mark.parametrize(("part", "pointer"), [
+    (2, ["1.", "See attached Schedule 1.", "N/A"]),
+    (2, ["1.", "Employer shares", "N/A", "", "See attached Schedule 1."]),
+    (6, ["", "See attached Schedule 1."]),
+])
+def test_attachment_checked_before_row_classification(tmp_path, part, pointer):
+    changes = {(2, None): [["1.", "N/A"]], (part, None): [pointer]}
+    root = catalog(tmp_path, (OFFICIAL, filing(changes, with_schedule=False)))
+    with pytest.raises(ValueError, match=f"Part {part} points to Schedule 1, which was not read"):
+        run(root, collect=True)
+    assert items(root) == []
+
+
 def test_inventory_includes_earlier_editions(tmp_path):
     root = catalog(tmp_path, (OFFICIAL, filing()))
     run(root, collect=True)
