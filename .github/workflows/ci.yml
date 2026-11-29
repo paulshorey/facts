@@ -8,8 +8,9 @@ on:
 permissions:
   contents: read
 
+# Pull request updates replace the earlier run; every push to main gets its own run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -38,7 +39,8 @@ jobs:
         # and skips when they are missing; CI must run those tests, not skip them.
         run: |
           bindir="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)"
-          test -x "$bindir/initdb" && test -x "$bindir/pg_ctl"
+          test -x "$bindir/initdb"
+          test -x "$bindir/pg_ctl"
           echo "$bindir" >> "$GITHUB_PATH"
           "$bindir/initdb" --version
 
@@ -66,9 +68,18 @@ jobs:
           PY
 
       - name: Whitespace check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git diff --check "origin/${{ github.base_ref }}...HEAD"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # HEAD is the merge commit CI tested; its first parent is the base.
+            base="HEAD^1"
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base="$BEFORE"
           else
-            git diff --check "${{ github.event.before }}" HEAD || git diff --check HEAD~1 HEAD
+            # New branch or rewritten history: the pushed range is unknown.
+            base="HEAD^1"
           fi
+          echo "Checking $base..HEAD"
+          git diff --check "$base" HEAD
