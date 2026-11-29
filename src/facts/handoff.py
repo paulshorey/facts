@@ -24,7 +24,7 @@ VERSION = 'handoff.v2'
 PRESERVED_TABLES = ('topics', 'searches', 'sources', 'topic_sources', 'captures', 'items', 'datasets', 'extraction_jobs', 'followups', 'attempts')
 # Original tables newer collectors add. A catalog that predates them is still complete,
 # so they are fingerprinted when present and never required of a published snapshot.
-OPTIONAL_TABLES = ('extraction_identities', 'extraction_contexts')
+OPTIONAL_TABLES = ('extraction_identities', 'extraction_contexts', 'editions', 'search_runs', 'edition_members')
 # Frozen contracts for published v1 snapshots, independent of future writer tables.
 V1_REQUIRED = frozenset(('topics', 'searches', 'sources', 'topic_sources', 'captures', 'items', 'datasets', 'extraction_jobs', 'followups'))
 V1_ALLOWED = V1_REQUIRED | {'attempts'}

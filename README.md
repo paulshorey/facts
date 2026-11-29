@@ -206,6 +206,125 @@ commands do). SQLite WAL and local locks
 do not provide distributed ownership. Stage commands finish a finite batch; no recurring schedule
 or always-on daemon is installed.
 
+## Refresh a topic (editions)
+
+An edition is one evidence window of a topic. Opening one brings the topic up to
+date without restarting it: the topic's searches run again for the new window as
+new recorded runs, selected sources are fetched again, and only text that no
+existing job covers is queued for extraction. Earlier search results, captures,
+jobs and items are kept as they are. Module: `src/facts/refresh.py`.
+
+```bash
+# 1. Read-only preview for a cutoff; works before anything is changed or opened.
+.venv/bin/facts refresh --topic us-federal-spending --date-to 2026-11-28
+# 2. Choose the cutoff: set "date_to" in topics/us-federal-spending.json, then
+#    record the edition and queue its search runs (local writes, no network).
+.venv/bin/facts refresh --topic us-federal-spending --date-to 2026-11-28 --open
+# 3. Paid: send pending search runs. --limit is required; --dry-run lists the
+#    runs the same command would send, in the same order.
+.venv/bin/facts refresh --topic us-federal-spending --search --dry-run --limit 10
+.venv/bin/facts refresh --topic us-federal-spending --search --limit 10
+# 4. Free direct HTTP: first captures of the new sources, then selected re-fetches.
+.venv/bin/facts capture --topic us-federal-spending --limit 200
+.venv/bin/facts capture --topic us-federal-spending --refetch --dry-run
+.venv/bin/facts capture --topic us-federal-spending --refetch --limit 25
+# 5. Paid extraction, bounded as always. It dispatches the topic's whole queue
+#    in chunk order, so an older backlog is sent along with the edition's text.
+.venv/bin/facts normalize --topic us-federal-spending --limit 5 --workers 1 --max-cost-usd 1
+# Progress of the open edition and what each edition collected:
+.venv/bin/facts refresh --topic us-federal-spending
+```
+
+The preview prints the window (`previous_date_to` to `date_to`), how many searches
+would run, which sources would be fetched again and why, and an `extraction` check
+from `core.plan_extraction`: `queued_by_moving_date_to` is the number of existing
+chunks that opening would queue (the topic file as it is, with the new cutoff),
+and must be 0. The cutoff alone never queues any; a non-zero count means the
+file also changes the request context, which re-queues every chunk. `uncovered_now` counts
+chunks that have no job today for any reason (captures saved since the last queue
+run); it is not caused by the refresh.
+
+**Cutoff.** The topic file stays the one place a cutoff is chosen. `--open`
+refuses unless the file's `date_to` already equals `--date-to`, a new cutoff must
+be later than the last edition's and cannot be in the future (tomorrow's UTC date
+is the latest accepted). The start of the window is the previous edition's cutoff,
+else the `date_to` last loaded into the catalog when that is earlier, else the
+earliest start among the file's searches that ran: the cutoff in a search's
+"Evidence cutoff" sentence, or the day it succeeded when it states none. Every
+collector command reloads every topic file, so the stored `date_to` may already be
+the new one by the time the edition is opened; check `previous_date_to` in the
+preview and in the `--open` report. Opening the open edition again keeps its
+window and queues a run only for a search that has had its first run since; an
+earlier edition cannot be reopened. Do not edit the "Evidence cutoff" sentence in
+a search's `objective` to move the window: an edited search is a different search
+and would run from scratch under `facts search`.
+
+**Searches.** Each search in the topic file that has already run gets one row in
+`search_runs` per edition, holding the request actually sent; its `searches` row
+is not modified. The request is the search's `objective` with the cutoff sentence
+replaced by the window, its `search_queries`, and
+`advanced_settings.source_policy.after_date` set to the previous cutoff.
+Parallel's Search API (`POST /v1/search`, checked November 28, 2026) filters
+publication date only from a start date and has no end date, so the end of the
+window is stated in the objective and each result's `publish_date` is saved. A
+source saved earlier keeps its row, title and publication date included; the
+result as reported is in its excerpt capture and headline. A result identical to
+one the topic already saved (URL, title, publication date and excerpts) adds
+neither a capture nor a second headline. A failed run is retried by later
+`--search` calls, three times at most. `--search` sends only the open edition's
+runs, so `--open` refuses a later cutoff while the open edition still has runs to
+send; a run that failed three times no longer holds it back. The preview reports
+this as `pending_runs_in_open_edition` and `ready_to_open: false`. Searches that
+have never run (state `queued`/`failed`) belong to `facts search`, and follow-up
+searches are not run again by an edition.
+
+**Re-fetch.** `capture --refetch` selects sources whose latest readable direct
+capture was acquired on or before the cutoff date and that are marked as pages
+kept up to date in place:
+
+```json
+"collection": {"refetch": {
+  "urls": ["https://example.gov/running-list"],
+  "hosts": ["fiscaldata.treasury.gov"],
+  "families": ["primary-series"],
+  "terms": ["tracker", "timeline"]
+}}
+```
+
+A source qualifies by an exact URL, a domain suffix, a search family or import
+origin, or a word in its URL or title. Without `terms` the generic list applies
+(`tracker`, `tracking`, `timeline`, `dashboard`, `live updates`, `running list`);
+`"terms": []` turns it off. Like the rest of `collection`, this block is never sent
+to a model and editing it re-queues nothing. The selection is printed by reason
+(`listed_url`, `host:…`, `family:…`, `term:…`), oldest capture first, and a run
+fetches 25 sources unless `--limit` says otherwise. It uses the same pacing,
+retries, cooldowns and attempt bound as `capture`. A source is fetched once per
+edition: after a settled response it is reported as `refetched`; a transient
+failure stays eligible (`retry:…`). A capture made after the cutoff already
+reflects the window (`captured_after_cutoff`). Sources without a readable capture
+stay with plain `capture` and `fallback`.
+
+A response whose bytes match a saved capture adds no row; its `capture` attempt
+is marked `unchanged`. A changed response is saved as a new capture whose metadata
+names the one it follows (`refetch_of`). Only such a capture is chunked
+differently: every chunk of the earlier capture that is still on the page
+verbatim, in the same order, is kept as its own chunk wherever it moved, and is
+covered by the job that already extracted it; only the text between those chunks
+is new work, and a stretch with fewer than 20 letters or digits is not queued. A page
+with entries added at the top or bottom therefore costs extraction for the added
+entries alone, and a page whose text is unchanged inside different HTML costs
+none. An edit inside an earlier chunk makes that one chunk's region new. Captures
+that were not saved by a re-fetch are chunked exactly as before.
+
+**Tracing.** `editions` records each window and when it was opened. `search_runs`
+names its edition; a run's captures and headline items carry `search_run` and
+`edition` in their metadata. `edition_members` attributes every source, capture
+and item created while an edition is open to that edition, once: an item belongs
+to the edition of the capture it was extracted from, however much later the
+extraction runs. Records from before a topic's first edition have no row. These
+three tables are fingerprinted in backups when present; they are not yet mirrored
+to PostgreSQL.
+
 ## Bulk datasets and source expansion
 
 ```bash

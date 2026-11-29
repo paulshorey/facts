@@ -135,6 +135,17 @@ class Store:
           model TEXT NOT NULL, context_digest TEXT NOT NULL, basis TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS extraction_contexts (
           digest TEXT PRIMARY KEY, topic TEXT NOT NULL, context TEXT NOT NULL, created TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS editions (
+          id TEXT PRIMARY KEY, topic TEXT NOT NULL, date_from TEXT, date_to TEXT NOT NULL,
+          previous_date_to TEXT, opened TEXT NOT NULL, UNIQUE(topic,date_to));
+        CREATE TABLE IF NOT EXISTS search_runs (
+          id TEXT PRIMARY KEY, search TEXT NOT NULL REFERENCES searches(id), edition TEXT NOT NULL REFERENCES editions(id),
+          topic TEXT NOT NULL, family TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
+          attempts INTEGER NOT NULL DEFAULT 0, artifact TEXT, error TEXT, updated TEXT, UNIQUE(search,edition));
+        CREATE TABLE IF NOT EXISTS edition_members (
+          topic TEXT NOT NULL, kind TEXT NOT NULL, record TEXT NOT NULL, edition TEXT NOT NULL REFERENCES editions(id),
+          recorded TEXT NOT NULL, PRIMARY KEY(topic,kind,record));
+        CREATE INDEX IF NOT EXISTS edition_member_idx ON edition_members(edition,kind);
         CREATE INDEX IF NOT EXISTS extraction_identity_idx ON extraction_identities(topic,capture,chunk);
         CREATE INDEX IF NOT EXISTS source_topic_idx ON topic_sources(topic,source);
         CREATE INDEX IF NOT EXISTS items_topic_idx ON items(topic,kind);
@@ -173,18 +184,37 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO searches(id,topic,family,payload) VALUES (?,?,?,?)", (qid, topic["slug"], query["family"], dumps(query)))
         self.db.commit()
 
-    def source(self, topic, url, title="", published=None, family="import", search_id=None):
+    def source(self, topic, url, title="", published=None, family="import", search_id=None, *, keep=False):
+        """Record a source for a topic. `keep` leaves an existing source's title and publication date as saved."""
         url = canonical_url(url)
         sid = ident("source", url)
-        self.db.execute("INSERT INTO sources VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title!='' THEN excluded.title ELSE sources.title END,published=COALESCE(excluded.published,sources.published)", (sid, url, title or "", published, now()))
+        self.db.execute("INSERT INTO sources VALUES (?,?,?,?,?) ON CONFLICT(id) DO " + ("NOTHING" if keep else "UPDATE SET title=CASE WHEN excluded.title!='' THEN excluded.title ELSE sources.title END,published=COALESCE(excluded.published,sources.published)"), (sid, url, title or "", published, now()))
+        known = self.db.execute("SELECT 1 FROM topic_sources WHERE topic=? AND source=?", (topic, sid)).fetchone()
         self.db.execute("INSERT OR IGNORE INTO topic_sources VALUES (?,?,?,?)", (topic, sid, family, search_id))
+        if not known:
+            self.member(topic, "source", sid)
         return sid
+
+    def edition(self, topic):
+        """ID of the topic's open (latest) edition, or None before its first refresh."""
+        row = self.db.execute("SELECT id FROM editions WHERE topic=? ORDER BY date_to DESC LIMIT 1", (topic,)).fetchone()
+        return row[0] if row else None
+
+    def member(self, topic, kind, record, edition=None):
+        """Attribute a newly created record to the edition it was collected under. The first
+        attribution stands; records from before a topic's first edition have none."""
+        edition = edition or self.edition(topic)
+        if edition:
+            self.db.execute("INSERT OR IGNORE INTO edition_members VALUES (?,?,?,?,?)", (topic, kind, record, edition, now()))
 
     def capture(self, sid, level, raw, text, metadata=None, status=200, state="succeeded"):
         artifact = self.put(raw, binary=isinstance(raw, bytes))
         text_artifact = self.put(text) if text else None
         cid = ident("capture", sid, level, artifact)
-        self.db.execute("INSERT OR IGNORE INTO captures VALUES (?,?,?,?,?,?,?,?,?)", (cid, sid, level, artifact, text_artifact, status, state, now(), dumps(metadata or {})))
+        added = self.db.execute("INSERT OR IGNORE INTO captures VALUES (?,?,?,?,?,?,?,?,?)", (cid, sid, level, artifact, text_artifact, status, state, now(), dumps(metadata or {}))).rowcount
+        if added:
+            for topic, in self.db.execute("SELECT DISTINCT topic FROM topic_sources WHERE source=?", (sid,)).fetchall():
+                self.member(topic, "capture", cid)
         return cid
 
     def item(self, topic, sid, cid, value, origin, existing_id=None, *, additional_references=()):
@@ -197,7 +227,13 @@ class Store:
                      "references": [{"source_id": sid, "capture_id": cid, "url": url, "locator": origin}] if sid else [],
                      "collection_metadata": {"extraction_context": origin, "source_item_kind": original_kind}})
         item["references"].extend(additional_references)
+        known = self.db.execute("SELECT 1 FROM items WHERE id=?", (iid,)).fetchone()
         self.db.execute("INSERT INTO items VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source,capture=excluded.capture,kind=excluded.kind,payload=excluded.payload", (iid, topic, sid, cid, item.get("kind", "fact"), dumps(item), now()))
+        if not known:
+            # An item belongs to the edition its capture was collected under, whenever it is extracted.
+            via = self.db.execute("SELECT edition FROM edition_members WHERE topic=? AND kind='capture' AND record=?", (topic, cid)).fetchone() if cid else None
+            if via or not cid:
+                self.member(topic, "item", iid, via[0] if via else None)
         return iid
 
     def attempt(self, stage, target, outcome, artifact=None, metadata=None):
@@ -234,10 +270,37 @@ def observed_item(raw, checks):
 def parallel_search(payload):
     key = os.environ["PARALLEL_API_KEY"]
     request = {"objective": payload["objective"], "search_queries": payload["search_queries"]}
+    if payload.get("advanced_settings"):  # an edition run's date filter (`refresh.windowed`)
+        request["advanced_settings"] = payload["advanced_settings"]
     with httpx.Client(timeout=75) as client:
         response = client.post("https://api.parallel.ai/v1/search", headers={"x-api-key": key}, json=request)
         response.raise_for_status()
         return response.json()
+
+
+def save_search_results(store, topic, family, search_id, data, run=None):
+    """Save one search response's sources, excerpts and headline items. `run` is an edition's
+    `search_runs` row: its records name the run, a source saved earlier keeps its title and
+    publication date (the result's own are in its capture), and a result the topic already has
+    a headline for adds no second one. Returns how many of the sources are new to the topic."""
+    fresh = 0
+    link = {"search_id": search_id, **({"search_run": run["id"], "edition": run["edition"]} if run else {})}
+    for result in data.get("results", []):
+        try:
+            url = canonical_url(result["url"])
+        except ValueError:
+            continue
+        known = store.db.execute("SELECT 1 FROM topic_sources t JOIN sources s ON s.id=t.source WHERE t.topic=? AND s.url=?", (topic, url)).fetchone()
+        sid = store.source(topic, url, result.get("title"), result.get("publish_date"), family, search_id, keep=bool(run))
+        fresh += not known
+        text = "\n\n".join(result.get("excerpts") or [])
+        cid = store.capture(sid, "search_excerpt", result, text, {**link, "provider_search_id": data.get("search_id")})
+        if run and store.db.execute("SELECT 1 FROM items WHERE topic=? AND capture=? AND kind='headline'", (topic, cid)).fetchone():
+            continue  # the same result, saved by an earlier search of this topic
+        iid = store.item(topic, sid, cid, {"kind": "headline", "title": result.get("title") or result["url"], "detail": text, "tags": [family], "published": result.get("publish_date")}, {"type": "search_result", **link})
+        if run:  # also when another topic saved the same excerpt capture first
+            store.member(topic, "item", iid, run["edition"])
+    return fresh
 
 
 @exclusive_writer
@@ -253,14 +316,7 @@ def search(store, topic="all", limit=0, workers=4):
             try:
                 data = future.result()
                 artifact = store.put(data)
-                for result in data.get("results", []):
-                    try:
-                        sid = store.source(row["topic"], result["url"], result.get("title"), result.get("publish_date"), row["family"], row["id"])
-                    except ValueError:
-                        continue
-                    text = "\n\n".join(result.get("excerpts") or [])
-                    cid = store.capture(sid, "search_excerpt", result, text, {"search_id": row["id"], "provider_search_id": data.get("search_id")})
-                    store.item(row["topic"], sid, cid, {"kind": "headline", "title": result.get("title") or result["url"], "detail": text, "tags": [row["family"]], "published": result.get("publish_date")}, {"type": "search_result", "search_id": row["id"]})
+                save_search_results(store, row["topic"], row["family"], row["id"], data)
                 store.db.execute("UPDATE searches SET state='succeeded',attempts=attempts+1,artifact=?,error=NULL,updated=? WHERE id=?", (artifact, now(), row["id"]))
                 print(f"search {row['topic']} {row['family']}: {len(data.get('results', []))} sources", flush=True)
             except Exception as error:
@@ -461,11 +517,7 @@ def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
         statuses.setdefault(source, []).append(status)
     for target, metadata in db.execute("SELECT target,metadata FROM attempts WHERE stage='capture' ORDER BY started,rowid"):
         history.setdefault(target, []).append(json.loads(metadata))
-    cooling, current = {}, now()  # Hosts an earlier run was asked to leave alone, and until when.
-    for entries in history.values():
-        for entry in entries:
-            if entry.get("cooldown_until", "") > current:
-                cooling[entry["cooldown_host"]] = max(entry["cooldown_until"], cooling.get(entry["cooldown_host"], ""))
+    cooling = cooling_hosts(history)
     fresh, retries, skipped = [], [], {}
     for row in rows:
         seen, tried = statuses.get(row["id"], []), history.get(row["id"], [])
@@ -490,6 +542,16 @@ def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
     return {"selected": fresh + [(row, reason) for _, row, reason in retries], "skipped": skipped, "cooling": cooling}
 
 
+def cooling_hosts(history):
+    """Hosts an earlier run was asked to leave alone, and until when, from capture attempt metadata."""
+    cooling, current = {}, now()
+    for entries in history.values():
+        for entry in entries:
+            if entry.get("cooldown_until", "") > current:
+                cooling[entry["cooldown_host"]] = max(entry["cooldown_until"], cooling.get(entry["cooldown_host"], ""))
+    return cooling
+
+
 def plan_summary(plan, limit):
     limit = len(plan["selected"]) if limit < 0 else limit  # A negative limit selects everything, as SQL LIMIT did.
     reasons = {}
@@ -509,9 +571,13 @@ def host_cooldown(host, header):
 
 
 @exclusive_writer
-def capture_sources(store, topic="all", limit=200, workers=6, *, pacer=None, tries=CAPTURE_TRIES, max_attempts=CAPTURE_MAX_ATTEMPTS):
+def capture_sources(store, topic="all", limit=200, workers=6, *, pacer=None, tries=CAPTURE_TRIES, max_attempts=CAPTURE_MAX_ATTEMPTS, plan=None):
+    """Fetch the planned sources. `plan` replaces the default selection: `refresh.refetch_plan`
+    passes sources that already have a capture, and marks its plan ``refetch``. A re-fetch
+    whose body matches a saved capture adds no row; a changed one names the capture it follows."""
     pacer = pacer or HostPacer()
-    plan = capture_plan(store.db, topic, max_attempts)
+    refetch = bool(plan and plan.get("refetch"))
+    plan = plan or capture_plan(store.db, topic, max_attempts)
     rows = [row for row, _ in plan["selected"][:len(plan["selected"]) if limit < 0 else limit]]
     print(f"capture plan {dumps(plan_summary(plan, limit))}", flush=True)
     hosts = {}  # Submit hosts in turn, so workers are not all queued behind one host's pacing.
@@ -538,10 +604,18 @@ def capture_sources(store, topic="all", limit=200, workers=6, *, pacer=None, tri
                 else:
                     state = "succeeded" if status < 400 and len(text) > 150 else "partial" if status < 400 else "failed"
                     with store.db:
+                        note = {}
+                        if refetch:
+                            saved = store.db.execute("SELECT id,state,text_artifact FROM captures WHERE source=? AND level='direct_http' ORDER BY acquired DESC,rowid DESC", (row["id"],)).fetchall()
+                            earlier = next((c[0] for c in saved if c[1] == "succeeded" and c[2]), None)
+                            if earlier and status < 400:
+                                metadata = {**metadata, "refetch_of": earlier}
                         cid = store.capture(row["id"], "direct_http", body, text, metadata, status, state)
+                        if refetch:
+                            note = {"refetch": True, "unchanged": any(cid == known[0] for known in saved)}
                         store.attempt("capture", row["id"], state, metadata={
-                            "capture_id": cid, "characters": len(text), "status": status, "tries": used, **cooldown})
-                    print(f"capture {i}/{len(rows)} {status} {len(text)} chars {row['url'][:100]}", flush=True)
+                            "capture_id": cid, "characters": len(text), "status": status, "tries": used, **note, **cooldown})
+                    print(f"capture {i}/{len(rows)} {status} {len(text)} chars{' unchanged' if note.get('unchanged') else ''} {row['url'][:100]}", flush=True)
         finally:
             for future in pending:
                 future.cancel()
@@ -664,10 +738,55 @@ def adopt_extractions(store, topic="all"):
     return counts
 
 
+REFETCH_MIN_ALNUM = 20  # a gap between reused chunks with less text than this is not new work
+
+
+def aligned_chunks(text, earlier):
+    """Chunk a re-fetched page against the chunks of the capture it follows.
+
+    Every earlier chunk still on the page verbatim, in order, is kept as its own piece, so
+    its text (and the job that covered it) is unchanged wherever it moved to. Only the text
+    between those pieces is chunked as new. Returns ``(chunk, reused)`` pairs in page order.
+    """
+    spans, cursor = [], 0
+    for chunk in earlier:
+        at = text.find(chunk, cursor) if chunk else -1
+        if at >= 0:
+            spans.append((at, at + len(chunk)))
+            cursor = at + 1
+    pieces, end = [], 0
+    for start, stop in spans + [(len(text), len(text))]:
+        gap = text[end:start]
+        if sum(ch.isalnum() for ch in gap) >= REFETCH_MIN_ALNUM:
+            pieces.extend((chunk, False) for _, _, chunk in chunks(gap))
+        if stop > start:
+            pieces.append((text[start:stop], True))
+        end = max(end, stop)
+    return pieces
+
+
+def capture_chunks(store, cap, depth=0):
+    """A capture's chunks as ``(chunk, reused)`` pairs, and the captures it follows.
+
+    Only a capture saved by a re-fetch (metadata ``refetch_of``) is aligned to an earlier
+    capture; every other capture is chunked exactly as before, so existing jobs keep their
+    chunk numbers and text.
+    """
+    text = store.read(cap["text_artifact"])
+    earlier = json.loads(cap["metadata"] or "{}").get("refetch_of")
+    row = store.db.execute("SELECT * FROM captures WHERE id=? AND text_artifact IS NOT NULL", (earlier,)).fetchone() if earlier and depth < 50 else None
+    if not row:
+        return [(chunk, False) for _, _, chunk in chunks(text)], []
+    pieces, lineage = capture_chunks(store, row, depth + 1)
+    return aligned_chunks(text, [chunk for chunk, _ in pieces]), [row["id"]] + lineage
+
+
 def plan_extraction(store, topic="all", level="best", max_chunks=0):
     """Yield every chunk a queue run considers, marking those no existing job covers.
 
     Reads only: ``store`` needs ``db`` and ``read`` (a ``triage.CatalogReader`` works).
+    A re-fetched capture's chunk is also covered by a job for the same text on a capture
+    it follows.
     """
     for entry, keys in extraction_baselines(store, topic):
         yield entry
@@ -681,15 +800,16 @@ def plan_extraction(store, topic="all", level="best", max_chunks=0):
             cap = next((c for c in caps if c["level"] != "search_excerpt" and len(store.read(c["text_artifact"])) > 500), caps[0])
             if level == "excerpts":
                 cap = next((c for c in caps if c["level"] == "search_excerpt"), cap)
-            text = store.read(cap["text_artifact"])
-            for index, (start, end, chunk) in enumerate(chunks(text)):
+            pieces, lineage = capture_chunks(store, cap)
+            followed = {key[2] for key in keys if key[0] in lineage and key[3:] == (PROMPT_VERSION, MODEL, digest)} if lineage else ()
+            for index, (chunk, _) in enumerate(pieces):
                 if max_chunks and index >= max_chunks:
                     break
                 aid = content_address(chunk)[1]
                 key = (cap["id"], index, aid, PROMPT_VERSION, MODEL, digest)
                 yield {"topic": topic_id, "capture": cap["id"], "chunk": index, "text": chunk, "text_artifact": aid,
                        "job": ident("extract", topic_id, digest, cap["id"], index, aid, PROMPT_VERSION, MODEL),
-                       "context_digest": digest, "new": key not in keys}
+                       "context_digest": digest, "new": key not in keys and aid not in followed}
 
 
 @exclusive_writer
