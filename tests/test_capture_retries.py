@@ -353,7 +353,10 @@ def test_capture_dry_run_reads_without_writing(tmp_path, monkeypatch, capsys):
 def limited_site(monkeypatch, retry_after):
     monkeypatch.setattr("socket.getaddrinfo", lambda host, port, **k: [(2, 1, 6, "", ("93.184.216.34", port))])
     client = httpx.Client
-    respond = lambda request: httpx.Response(429, text="slow down", headers={"retry-after": retry_after})
+
+    def respond(request):
+        return httpx.Response(429, text="slow down", headers={"retry-after": retry_after})
+
     monkeypatch.setattr(
         "facts.core.httpx.Client", lambda **kwargs: client(**kwargs, transport=httpx.MockTransport(respond))
     )

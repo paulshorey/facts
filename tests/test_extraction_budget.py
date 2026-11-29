@@ -437,7 +437,7 @@ def test_triage_keeps_short_substantive_text_and_ignores_failed_split_trees(tmp_
     add("https://example.com/thumb", "▶ 0:42", [("extract_t", 0, "queued", "▶ 0:42")])
     body = "Disclosure row. " * 60
     # The keeper's only chunk split, and one child failed: it no longer covers that text.
-    keeper = add(
+    add(
         "https://example.com/a",
         body,
         [

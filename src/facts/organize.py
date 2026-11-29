@@ -382,10 +382,12 @@ def mark_semantic_failure(store, job, payload, artifact):
 def reconcile_terminal_inputs(store, topics, model, retry_failed=False):
     signature = settings("semantic", model)
     price_keys = {"input_usd_per_million", "output_usd_per_million", "pricing_basis"}
-    same = lambda a: (
-        {k: v for k, v in a.items() if k not in price_keys}
-        == {k: v for k, v in signature.items() if k not in price_keys}
-    )
+
+    def same(a):
+        return {k: v for k, v in a.items() if k not in price_keys} == {
+            k: v for k, v in signature.items() if k not in price_keys
+        }
+
     for row in store.db.execute(
         "SELECT * FROM organized_jobs WHERE stage='semantic' AND state='failed_terminal'"
     ).fetchall():

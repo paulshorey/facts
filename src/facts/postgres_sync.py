@@ -11,7 +11,7 @@ from .core import ROOT, dumps, now, ident
 from .errors import FactsError, failure_message
 from .runtime import writer_lock
 
-from .postgres_schema import MIRROR_SCHEMA as SCHEMA, migrate
+from .postgres_schema import migrate
 from . import postgres_read_model
 
 BASE_TABLES = ("topics", "searches", "sources", "captures", "items", "datasets", "extraction_jobs", "attempts")

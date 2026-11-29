@@ -20,6 +20,7 @@ from facts.core import Store, dumps
 from facts.organize_groups import build_groups
 from facts.organize_llm import Budget
 from facts.organize_store import OrganizedStore
+from facts.postgres_schema import MIRROR_SCHEMA
 
 
 @pytest.fixture(scope="session")
@@ -184,7 +185,7 @@ def test_sync_failure_rolls_back_the_whole_remote_mirror(tmp_path, postgres, mon
 def test_sync_does_not_delete_optional_kinds_missing_from_local_schema(tmp_path, postgres):
     store = Store(tmp_path)
     add_topic(store)
-    postgres.execute(postgres_sync.SCHEMA)
+    postgres.execute(MIRROR_SCHEMA)
     postgres.execute("INSERT INTO facts.records VALUES ('organized_groups','existing','topic','{}',now())")
     report = postgres_sync.sync_records(store, postgres)
     assert "organized_groups" not in report["synchronized_kinds"]
@@ -514,7 +515,7 @@ def test_migrations_are_recorded_checksummed_and_reject_drift(postgres):
 
 
 def test_migration_adopts_an_existing_unversioned_mirror(postgres):
-    postgres.execute(postgres_sync.SCHEMA)
+    postgres.execute(MIRROR_SCHEMA)
     postgres.execute("INSERT INTO facts.records VALUES ('topics','keep','keep','{}',now())")
     from facts import postgres_schema
 

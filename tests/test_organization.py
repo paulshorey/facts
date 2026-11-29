@@ -352,7 +352,7 @@ def test_dry_run_does_not_create_derived_schema_or_change_database(tmp_path):
 def test_budget_and_semantic_cache_make_reruns_free(tmp_path, monkeypatch):
     s = Store(tmp_path)
     topic(s)
-    original = item(s)
+    item(s)
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-placeholder")
     calls = []
 
@@ -458,7 +458,10 @@ def test_split_jobs_resume_from_parent_without_reissuing_parent(tmp_path, monkey
         }
 
     monkeypatch.setattr("facts.organize_llm.request", fake_request)
-    apply = lambda j, p, r, a: applied.extend(x.input_id for x in r.results)
+
+    def apply(j, p, r, a):
+        applied.extend(x.input_id for x in r.results)
+
     run_jobs(o, ["topic"], "grouping", Budget(reserved + 0.0000001), apply, workers=1, allowed_ids={jid})
     assert len(calls) == 1
     assert o.db.execute("SELECT state FROM organized_jobs WHERE id=?", (jid,)).fetchone()[0] == "split"
@@ -555,8 +558,8 @@ def test_raw_amount_strings_and_zeroes_remain_available(tmp_path):
 def test_cached_partial_results_replay_after_adapter_upgrade(tmp_path, monkeypatch):
     s = Store(tmp_path)
     topic(s)
-    a = item(s)
-    b = item(s, title="Unrelated Acme lawsuit", detail="Acme announced another contract on May 2, 2025.")
+    item(s)
+    item(s, title="Unrelated Acme lawsuit", detail="Acme announced another contract on May 2, 2025.")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-placeholder")
     calls = []
 

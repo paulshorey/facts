@@ -279,8 +279,10 @@ def test_house_schedule_continuation(pilot, monkeypatch, fault):
     assert len(items) == 39
     continued = next(i for i in items if i["references"][0]["locator"]["row"] == "11.9")
     locators = [r["locator"] for r in continued["references"]]
-    assert [l["pdf_page"] for l in locators] == [29, 11]
-    assert all(l["header_printed_page"] == 22 and l["bbox"] != l["header_bbox"] for l in locators)
+    assert [locator["pdf_page"] for locator in locators] == [29, 11]
+    assert all(
+        locator["header_printed_page"] == 22 and locator["bbox"] != locator["header_bbox"] for locator in locators
+    )
 
 
 def test_repeated_financing_header_preserves_section_and_checks_account():

@@ -65,7 +65,8 @@ def test_item_export_keeps_references_and_partial_state(tmp_path):
 
 
 def test_workbook_recovers_incorrect_dimensions_and_keeps_all_columns(tmp_path, monkeypatch):
-    import io, zipfile
+    import io
+    import zipfile
     import openpyxl
     import pyarrow.parquet as pq
     from facts.datasets import workbook
