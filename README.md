@@ -1072,8 +1072,9 @@ WHERE basis = 'outlays' AND period_start = '2024-10-01' LIMIT 20;
 ## Deterministic parsers
 
 Two readers turn printed tables in saved PDFs into items without a model. Reading
-uses saved bytes; the one network call is `facts.appendix --collect` fetching a
-GovInfo chapter that is not saved yet. Both check the document's structure before saving
+uses saved bytes; the only network calls are `facts.appendix --collect` fetching
+each selected GovInfo chapter that is not saved yet, one request per chapter.
+Both check the document's structure before saving
 anything, keep every cell as printed with a locator, and derive stable item
 identities so a rerun does not duplicate.
 
