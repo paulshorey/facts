@@ -41,6 +41,27 @@ population served), and a civil justice measure (e.g. eviction filings versus
 completed evictions). Rotate across these before revisiting another Capitol
 appropriation. Keep each topic's evidence cutoff explicit when opening a new edition.
 
+## Opening a new edition
+
+A topic that has been collected is brought up to date as an edition, never by
+restarting it or editing its searches. The README section "Refresh a topic
+(editions)" has the commands; the order is:
+
+1. Preview: `.venv/bin/facts refresh --topic <slug> --date-to <YYYY-MM-DD>`. Read
+   the window, the searches to run, the sources to fetch again and their reasons.
+   `extraction.queued_by_moving_date_to` must be 0.
+2. Decide which pages are kept up to date in place (trackers, running lists,
+   series pages) and list them under `collection.refetch` in the topic file. A
+   dated article or report does not belong there.
+3. Set `date_to` in the topic file to the new cutoff, merge that change, and open
+   the edition with `--open`. The recorded edition, the search window and the
+   cutoff sent to the extraction model then agree.
+4. Run the paid search runs with an explicit `--limit`, capture new sources,
+   re-fetch with `capture --refetch`, then extract within a dollar ceiling.
+5. Report the round per edition: `facts refresh --topic <slug>` lists each
+   edition's search runs and the sources, captures and items attributed to it.
+   Compare new items against the previous edition before promoting a follow-up.
+
 Record a prior-reporting assessment for each individual measure. Match the
 unit, population and denominator before assigning an article to a statistic.
 For example, the Guardian's private-well population figure can inform the

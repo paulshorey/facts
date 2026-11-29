@@ -23,6 +23,9 @@ GENERIC_ACTIONS = ("announc", "approv", "reject", "deni", "propos", "publish", "
 # universities and intergovernmental bodies.
 GENERIC_LINK_HOSTS = ("gov", "edu", "mil", "int")
 GENERIC_LINK_EXTENSIONS = (".pdf", ".xlsx", ".csv", ".json")
+# Words in a source's URL or title that mark a page kept up to date in place, which a new
+# edition fetches again. An article or a dated report is not expected to change.
+GENERIC_REFETCH_TERMS = ("tracker", "tracking", "timeline", "dashboard", "live updates", "running list")
 
 
 class _Strict(BaseModel):
@@ -59,8 +62,19 @@ class Category(_Strict):
     terms: list[str] = Field(default_factory=list)
 
 
+class Refetch(_Strict):
+    """Which already captured sources a new edition (``facts.refresh``) fetches again.
+    A source qualifies by any one of these."""
+    urls: list[str] = Field(default_factory=list)      # exact source URLs
+    hosts: list[str] = Field(default_factory=list)     # domain suffixes, as in ``discovery.link_hosts``
+    families: list[str] = Field(default_factory=list)  # search families / import origins
+    # Words in the URL or title; when given, the list replaces the generic one ([] turns it off).
+    terms: list[str] | None = None
+
+
 class Collection(_Strict):
     discovery: Discovery = Field(default_factory=Discovery)
+    refetch: Refetch = Field(default_factory=Refetch)
     grouping: Grouping = Field(default_factory=Grouping)
     # Ordered: an observation's categories are listed in this order.
     categories: list[Category] = Field(default_factory=list)
@@ -84,6 +98,33 @@ class GroupingRules:
 
 
 @dataclass(frozen=True)
+class RefetchRules:
+    urls: frozenset
+    hosts: tuple
+    families: frozenset
+    terms: tuple
+
+    def reason(self, url, title="", families=()):
+        """Why a source is fetched again in a new edition, or None when it is left alone."""
+        import re
+        from urllib.parse import urlsplit
+        if url in self.urls:
+            return "listed_url"
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+        for suffix in self.hosts:
+            if host == suffix or host.endswith("." + suffix):
+                return "host:" + suffix
+        for family in sorted(families):
+            if family in self.families:
+                return "family:" + family
+        words = " ".join(re.split(r"[^a-z0-9]+", f"{url} {title or ''}".casefold()))
+        for term in self.terms:
+            if f" {term} " in f" {words} ":
+                return "term:" + term
+        return None
+
+
+@dataclass(frozen=True)
 class TopicSettings:
     slug: str
     date_to: str | None
@@ -91,6 +132,7 @@ class TopicSettings:
     link_extensions: tuple
     grouping: GroupingRules
     taxonomy: dict
+    refetch: RefetchRules = RefetchRules(frozenset(), (), frozenset(), GENERIC_REFETCH_TERMS)
 
     def follows(self, url):
         """Whether a linked URL is worth queueing as a source for this topic."""
@@ -119,7 +161,16 @@ def resolve(definition):
         link_hosts=tuple(h.lower().strip(".") for h in hosts if h.strip(".")),
         link_extensions=tuple(e.lower() for e in extensions),
         grouping=GroupingRules(GENERIC_STOPWORDS | {w.casefold() for w in config.grouping.stopwords}, tuple(a.casefold() for a in actions)),
-        taxonomy={c.id: list(c.terms) for c in config.categories})
+        taxonomy={c.id: list(c.terms) for c in config.categories},
+        refetch=RefetchRules(frozenset(_canonical(u) for u in config.refetch.urls),
+                             tuple(h.lower().strip(".") for h in config.refetch.hosts),
+                             frozenset(config.refetch.families),
+                             tuple(" ".join(t.casefold().split()) for t in (GENERIC_REFETCH_TERMS if config.refetch.terms is None else config.refetch.terms))))
+
+
+def _canonical(url):
+    from .core import canonical_url
+    return canonical_url(url)
 
 
 def definition(store, slug):

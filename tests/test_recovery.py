@@ -181,7 +181,7 @@ def test_job_identity_tables_are_fingerprinted_when_the_catalog_has_them(saved,t
     snapshot=handoff.backup(root,bundle)['snapshot'];manifest=handoff.load_manifest(bundle,snapshot)
     assert manifest['original_tables']['extraction_identities']['count']==1
     assert manifest['original_tables']['extraction_contexts']['count']==1
-    assert manifest['original_table_inventory'][-2:]==['extraction_identities','extraction_contexts']
+    assert manifest['original_table_inventory'][-len(handoff.OPTIONAL_TABLES):]==list(handoff.OPTIONAL_TABLES)
     assert handoff.verify(bundle,snapshot)['integrity']=='ok' and handoff.verify(bundle,before)['integrity']=='ok'
     # A changed identity no longer matches the fingerprint its manifest recorded.
     catalog=next(f for f in manifest['files'] if f['path']=='storage/catalog.sqlite')
