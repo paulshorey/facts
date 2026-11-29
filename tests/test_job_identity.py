@@ -157,3 +157,122 @@ def test_read_command_on_a_root_without_catalog_creates_nothing(tmp_path, monkey
     with pytest.raises(SystemExit, match="facts init"):
         cli.main()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_adopt_uses_saved_topic_and_never_queues_uncovered_capture(tmp_path):
+    store = legacy_catalog(tmp_path)
+    add_capture(store, "https://example.com/uncovered")
+    before = jobs(store)
+    (tmp_path / "topics").mkdir()
+    (tmp_path / "topics/topic.json").write_text(json.dumps({**TOPIC, "title": "New"}))
+    assert core.adopt_extractions(store) == {"topic": len(before)}
+    assert core.adopt_extractions(store) == {"topic": 0}
+    assert jobs(store) == before
+    assert {r[0] for r in store.db.execute("SELECT context_digest FROM extraction_identities")} == {core.context_identity(TOPIC)[0]}
+
+
+@pytest.mark.parametrize("changed", ["request", "model", "prompt_version"])
+def test_stale_roots_and_split_descendants_never_dispatch(tmp_path, monkeypatch, changed):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parent = store.db.execute("SELECT * FROM extraction_jobs ORDER BY chunk LIMIT 1").fetchone()
+    children = core.split_job(store, parent)
+    store.db.execute("UPDATE extraction_jobs SET state='split' WHERE id=?", (parent["id"],))
+    store.db.commit()
+    # Loading a changed topic preserves the pre-edit baseline, even before the explicit migration.
+    (tmp_path / "topics").mkdir()
+    edit = {"request": "A new request"} if changed == "request" else {}
+    (tmp_path / "topics/topic.json").write_text(json.dumps({**TOPIC, **edit}))
+    if changed != "request":
+        core.adopt_extractions(store)
+        monkeypatch.setattr(core, "MODEL" if changed == "model" else "PROMPT_VERSION", "changed")
+    store.load_topics()
+    options = dict(maximum=0, input_rate=1, output_rate=1, existing_only=True)
+    before = jobs(store)
+    report = core.normalize(store, "topic", 1, 1, **options)
+    assert report["scheduled"] == 0 and report["state"] == "finished"
+    assert jobs(store) == before
+    assert store.db.execute("SELECT count(*) FROM attempts WHERE stage='dispatch_identity'").fetchone()[0] >= len(children)
+    assert core.queue_extraction(store, "topic") > 0
+    choices = dispatch_rows(store, "topic", 1, retry_failed=True)
+    assert len(choices) == 1 and choices[0]["id"] not in dict(before)
+    if changed == "request":
+        set_topic(store)
+        assert children[0]["job_id"] in {r["id"] for r in dispatch_rows(store, "topic", 100, False)}
+
+
+def test_existing_unopenable_catalog_reports_open_failure(tmp_path, monkeypatch):
+    (tmp_path / "storage/catalog.sqlite").mkdir(parents=True)
+    monkeypatch.setattr(core, "ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["facts", "status"])
+    with pytest.raises(SystemExit, match="Cannot open storage/catalog.sqlite for reading"):
+        cli.main()
+
+
+def test_equivalent_legacy_roots_prefer_completed_work_over_split_children(tmp_path):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parent = store.db.execute("SELECT * FROM extraction_jobs ORDER BY chunk LIMIT 1").fetchone()
+    core.split_job(store, parent)
+    store.db.execute("UPDATE extraction_jobs SET state='split' WHERE id=?", (parent["id"],))
+    store.db.execute("""INSERT INTO extraction_jobs(id, topic, capture, chunk, text_artifact, prompt_version, state)
+        VALUES ('completed-copy','topic',?,?,?,?, 'succeeded')""",
+        (parent["capture"], parent["chunk"], parent["text_artifact"], parent["prompt_version"]))
+    store.db.commit()
+    core.adopt_extractions(store)
+    assert all(row["chunk"] != parent["chunk"] for row in dispatch_rows(store, "topic", 10, True))
+
+
+def equivalent_roots(store, copy_state="queued", attempts=0):
+    parent = store.db.execute("SELECT * FROM extraction_jobs ORDER BY chunk LIMIT 1").fetchone()
+    store.db.execute("""INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version,state,attempts)
+        VALUES ('other-copy','topic',?,?,?,?,?,?)""",
+        (parent["capture"], parent["chunk"], parent["text_artifact"], parent["prompt_version"], copy_state, attempts))
+    other = store.db.execute("SELECT * FROM extraction_jobs WHERE id='other-copy'").fetchone()
+    core.adopt_extractions(store)
+    return parent, other
+
+
+@pytest.mark.parametrize("attempts, retry, selected", [(1, False, []), (1, True, ["other-copy"]), (2, True, [])])
+def test_legacy_alias_respects_paid_attempts_and_retry(tmp_path, attempts, retry, selected):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parent, _ = equivalent_roots(store, "failed", attempts)
+    assert [row["id"] for row in dispatch_rows(store, "topic", 100, retry)
+            if row["chunk"] == parent["chunk"]] == selected
+
+
+def test_equivalent_split_roots_share_child_progress(tmp_path):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parent, other = equivalent_roots(store)
+    children = core.split_job(store, parent)
+    equivalents = core.split_job(store, other)
+    store.db.execute("UPDATE extraction_jobs SET state='split' WHERE id IN (?,?)", (parent["id"], other["id"]))
+    store.db.execute("UPDATE extraction_jobs SET state='running',attempts=1 WHERE id=?", (equivalents[0]["job_id"],))
+    store.db.execute("UPDATE extraction_jobs SET state='succeeded',attempts=1 WHERE id=?", (children[1]["job_id"],))
+    store.db.commit()
+    selected = [row["id"] for row in dispatch_rows(store, "topic", 100, True) if row["chunk"] == parent["chunk"]]
+    assert len(selected) == len(children) - 2
+    assert all((a["job_id"] in selected) + (b["job_id"] in selected) == int(i >= 2)
+               for i, (a, b) in enumerate(zip(children, equivalents, strict=True)))
+
+
+def test_historical_and_incomplete_splits_leave_other_jobs_runnable(tmp_path):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parents = store.db.execute("SELECT * FROM extraction_jobs ORDER BY chunk LIMIT 2").fetchall()
+    first = core.split_job(store, parents[0])
+    store.db.execute("UPDATE attempts SET metadata=? WHERE stage='split_extraction' AND target=?",
+                     (core.dumps({"children": [{"job_id": c["job_id"]} for c in first]}), parents[0]["id"]))
+    store.attempt("split_extraction", parents[1]["id"], "succeeded",
+                  metadata={"children": [{"job_id": "missing"}]})
+    store.db.executemany("UPDATE extraction_jobs SET state='split' WHERE id=?", [(p["id"],) for p in parents])
+    store.db.commit()
+    core.adopt_extractions(store)
+    selected = dispatch_rows(store, "topic", 100, False)
+    assert {r["id"] for r in selected if r["chunk"] == 0} == {c["job_id"] for c in first}
+    assert any(r["chunk"] > 1 for r in selected)
+    record = store.db.execute("SELECT metadata FROM attempts WHERE stage='dispatch_identity' AND target=?",
+                              (parents[1]["id"],)).fetchone()
+    assert json.loads(record[0])["reason"] == "incomplete_or_divergent_split_plan"

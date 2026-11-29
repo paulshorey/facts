@@ -1,4 +1,5 @@
 """Bounded paid extraction. Reservations survive interruption; retries are explicit."""
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from decimal import Decimal
 import json
@@ -25,6 +26,102 @@ def reservation(body, input_rate, output_rate):
     return Decimal(3) * (prompt_bound*input_rate + (body['max_tokens']+4096)*output_rate) / 1000000
 
 
+def split_plan(records, jobs):
+    """Recover the ordered child IDs; early split records may lack range offsets."""
+    plan = ()
+    for metadata in records:
+        try:
+            children = json.loads(metadata)["children"]
+            ids = tuple(child["job_id"] for child in children)
+            if not ids or any(job not in jobs for job in ids) or (plan and plan != ids):
+                return ()
+        except (ValueError, KeyError, TypeError):
+            return ()
+        plan = ids
+    return plan
+
+
+def dispatch_rows(store, topic, limit, retry_failed):
+    """Resolve split descendants to their root identity before applying the paid job limit."""
+    db = store.db
+    payload = db.execute("SELECT payload FROM topics WHERE id=?", (topic,)).fetchone()
+    if payload is None:
+        return []
+    digest, _ = core.context_identity(json.loads(payload[0]))
+    # A legacy catalog can have several IDs for the same paid work. Reconcile
+    # their state at every split depth before choosing a dispatchable copy.
+    groups = defaultdict(list)
+    for job, capture, chunk, text in db.execute("""
+            SELECT i.job,i.capture,i.chunk,i.text_artifact
+            FROM extraction_identities i JOIN extraction_jobs j ON j.id=i.job
+            WHERE i.topic=? AND i.context_digest=? AND i.prompt_version=? AND i.model=?
+            ORDER BY j.rowid""", (topic, digest, core.PROMPT_VERSION, core.MODEL)):
+        groups[capture, chunk, text].append(job)
+
+    jobs = {row["id"]: row for row in db.execute("""
+        SELECT id,state,attempts,text_artifact FROM extraction_jobs WHERE topic=?""", (topic,))}
+    splits = defaultdict(list)
+    for parent, metadata in db.execute("""
+            SELECT a.target,a.metadata FROM attempts a JOIN extraction_jobs j ON j.id=a.target
+            WHERE j.topic=? AND j.state='split' AND a.stage='split_extraction' AND a.outcome='succeeded'""",
+            (topic,)):
+        splits[parent].append(metadata)
+
+    pending = list(groups.values())
+    current = set()
+    visited = set()
+    incomplete = set()
+    while pending:
+        group = pending.pop()
+        if visited.intersection(group):
+            continue
+        visited.update(group)
+        copies = [jobs[job] for job in group]
+        states = {row["state"] for row in copies}
+        if states & {"succeeded", "recovered", "running", "deferred"}:
+            continue
+        if "split" in states:
+            parents = [row["id"] for row in copies if row["state"] == "split"]
+            plans = [split_plan(splits[parent], jobs) for parent in parents]
+            # The parent and ordered child payloads identify the same requests
+            # even for historical records that have only a child's ID.
+            shapes = {tuple(jobs[child]["text_artifact"] for child in plan) for plan in plans}
+            if plans[0] and len(shapes) == 1:
+                pending.extend(zip(*plans, strict=True))
+            else:
+                incomplete.update(parents)
+            continue
+        if sum(row["attempts"] for row in copies) >= 2:
+            continue
+        # A queued alias cannot bypass explicit retry of a failed response.
+        state = "failed" if "failed" in states else "queued"
+        if state in states:
+            current.add(next(row["id"] for row in copies if row["state"] == state))
+
+    states = "('queued','failed')" if retry_failed else "('queued')"
+    candidates = db.execute(f"""SELECT j.*,t.payload topic_payload,c.source FROM extraction_jobs j
+        JOIN topics t ON t.id=j.topic JOIN captures c ON c.id=j.capture
+        WHERE j.topic=? AND j.state IN {states} AND j.attempts<2 ORDER BY j.chunk,j.rowid""", (topic,))
+    recorded = {r[0] for r in db.execute("""SELECT a.target FROM attempts a
+        JOIN extraction_jobs j ON j.id=a.target WHERE a.stage='dispatch_identity' AND j.topic=?""", (topic,))}
+    selected = []
+    with db:
+        for parent in incomplete - recorded:
+            store.attempt("dispatch_identity", parent, "skipped", metadata={
+                "reason": "incomplete_or_divergent_split_plan", "context_digest": digest,
+                "model": core.MODEL, "prompt_version": core.PROMPT_VERSION})
+        for row in candidates:
+            if row["id"] in current:
+                if len(selected) < limit:
+                    selected.append(row)
+            elif row["id"] not in recorded:
+                reason = "equivalent_job_history" if row["id"] in visited else "no_dispatchable_root"
+                store.attempt("dispatch_identity", row["id"], "skipped", metadata={
+                    "reason": reason, "context_digest": digest,
+                    "model": core.MODEL, "prompt_version": core.PROMPT_VERSION})
+    return selected
+
+
 def collect(store, topic, limit, workers, *, maximum, input_rate, output_rate, retry_failed, existing_only):
     if topic == 'all' or not topic or limit <= 0 or workers not in range(1,9):
         raise ValueError('Extraction requires one topic, a positive limit and one through eight workers')
@@ -33,11 +130,11 @@ def collect(store, topic, limit, workers, *, maximum, input_rate, output_rate, r
     output_rate = amount(output_rate if output_rate is not None else os.getenv('FACTS_EXTRACT_OUTPUT_RATE'), 'output USD per million tokens')
     if ceiling > 0 and not os.getenv('FIREWORKS_API_KEY'):
         raise ValueError('Configure provider credentials before extraction')
-    if not existing_only: core.queue_extraction(store, topic)
-    states = "('queued','failed')" if retry_failed else "('queued')"
-    rows = iter(store.db.execute(f'''SELECT j.*,t.payload topic_payload,c.source FROM extraction_jobs j
-        JOIN topics t ON t.id=j.topic JOIN captures c ON c.id=j.capture
-        WHERE j.topic=? AND j.state IN {states} AND j.attempts<2 ORDER BY j.chunk,j.rowid LIMIT ?''', (topic,limit)).fetchall())
+    if existing_only:
+        core.adopt_extractions(store, topic)
+    else:
+        core.queue_extraction(store, topic)
+    rows = iter(dispatch_rows(store, topic, limit, retry_failed))
     report = {'id':uuid4().hex,'topic':topic,'model':core.MODEL,'maximum_usd':str(ceiling),
               'input_usd_per_million':str(input_rate),'output_usd_per_million':str(output_rate),
               'scheduled':0,'completed':0,'reserved_usd':'0','state':'finished',
