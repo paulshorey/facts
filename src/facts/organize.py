@@ -5,11 +5,10 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from .contracts import PROMPT_VERSION, TAXONOMY_VERSION, VERSION, Observation
+from .contracts import PROMPT_VERSION, TAXONOMY_VERSION, VERSION
 from .runtime import exclusive_writer
 from .core import MODEL, ROOT, dumps, ident, now
 from .organize_fields import FACETS, adapt_item, measurement, parse_date, plain, pointer

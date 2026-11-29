@@ -10,7 +10,7 @@ import unicodedata
 from pathlib import Path
 
 from .contracts import VERSION, Observation, SeriesDefinition
-from .core import ROOT, Store, dumps, ident, now, source_checks
+from .core import ROOT, Store, dumps, ident, source_checks
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organized_records (

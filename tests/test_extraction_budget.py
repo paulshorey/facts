@@ -252,7 +252,7 @@ def test_triage_compares_duplicate_chunk_text_not_indexes(tmp_path):
 
 
 def test_triage_preview_does_not_write_the_catalog(tmp_path, monkeypatch):
-    from facts import cli, triage
+    from facts import cli
     store=core.Store(tmp_path);store.db.execute("INSERT INTO topics VALUES ('topic','{}')");store.db.commit();store.db.close()
     (tmp_path/'topics').mkdir(exist_ok=True)
     (tmp_path/'topics'/'new.json').write_text('{"slug":"new","searches":[]}')
