@@ -256,3 +256,23 @@ def test_equivalent_split_roots_share_child_progress(tmp_path):
     assert len(selected) == len(children) - 2
     assert all((a["job_id"] in selected) + (b["job_id"] in selected) == int(i >= 2)
                for i, (a, b) in enumerate(zip(children, equivalents, strict=True)))
+
+
+def test_historical_and_incomplete_splits_leave_other_jobs_runnable(tmp_path):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parents = store.db.execute("SELECT * FROM extraction_jobs ORDER BY chunk LIMIT 2").fetchall()
+    first = core.split_job(store, parents[0])
+    store.db.execute("UPDATE attempts SET metadata=? WHERE stage='split_extraction' AND target=?",
+                     (core.dumps({"children": [{"job_id": c["job_id"]} for c in first]}), parents[0]["id"]))
+    store.attempt("split_extraction", parents[1]["id"], "succeeded",
+                  metadata={"children": [{"job_id": "missing"}]})
+    store.db.executemany("UPDATE extraction_jobs SET state='split' WHERE id=?", [(p["id"],) for p in parents])
+    store.db.commit()
+    core.adopt_extractions(store)
+    selected = dispatch_rows(store, "topic", 100, False)
+    assert {r["id"] for r in selected if r["chunk"] == 0} == {c["job_id"] for c in first}
+    assert any(r["chunk"] > 1 for r in selected)
+    record = store.db.execute("SELECT metadata FROM attempts WHERE stage='dispatch_identity' AND target=?",
+                              (parents[1]["id"],)).fetchone()
+    assert json.loads(record[0])["reason"] == "incomplete_or_divergent_split_plan"

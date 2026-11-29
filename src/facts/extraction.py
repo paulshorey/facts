@@ -26,6 +26,21 @@ def reservation(body, input_rate, output_rate):
     return Decimal(3) * (prompt_bound*input_rate + (body['max_tokens']+4096)*output_rate) / 1000000
 
 
+def split_plan(records, jobs):
+    """Recover the ordered child IDs; early split records may lack range offsets."""
+    plan = ()
+    for metadata in records:
+        try:
+            children = json.loads(metadata)["children"]
+            ids = tuple(child["job_id"] for child in children)
+            if not ids or any(job not in jobs for job in ids) or (plan and plan != ids):
+                return ()
+        except (ValueError, KeyError, TypeError):
+            return ()
+        plan = ids
+    return plan
+
+
 def dispatch_rows(store, topic, limit, retry_failed):
     """Resolve split descendants to their root identity before applying the paid job limit."""
     db = store.db
@@ -45,18 +60,17 @@ def dispatch_rows(store, topic, limit, retry_failed):
 
     jobs = {row["id"]: row for row in db.execute("""
         SELECT id,state,attempts,text_artifact FROM extraction_jobs WHERE topic=?""", (topic,))}
-    splits = defaultdict(dict)
+    splits = defaultdict(list)
     for parent, metadata in db.execute("""
             SELECT a.target,a.metadata FROM attempts a JOIN extraction_jobs j ON j.id=a.target
             WHERE j.topic=? AND j.state='split' AND a.stage='split_extraction' AND a.outcome='succeeded'""",
             (topic,)):
-        for child in json.loads(metadata)["children"]:
-            job = jobs[child["job_id"]]
-            splits[parent][child["start"], child["end"], job["text_artifact"]] = job["id"]
+        splits[parent].append(metadata)
 
     pending = list(groups.values())
     current = set()
     visited = set()
+    incomplete = set()
     while pending:
         group = pending.pop()
         if visited.intersection(group):
@@ -67,11 +81,15 @@ def dispatch_rows(store, topic, limit, retry_failed):
         if states & {"succeeded", "recovered", "running", "deferred"}:
             continue
         if "split" in states:
-            plans = [splits[row["id"]] for row in copies if row["state"] == "split"]
-            # Split ranges are deterministic for the same input. Divergent
-            # historical plans need reconciliation before overlapping work is billed.
-            if all(plan.keys() == plans[0].keys() for plan in plans):
-                pending.extend([[plan[part] for plan in plans] for part in plans[0]])
+            parents = [row["id"] for row in copies if row["state"] == "split"]
+            plans = [split_plan(splits[parent], jobs) for parent in parents]
+            # The parent and ordered child payloads identify the same requests
+            # even for historical records that have only a child's ID.
+            shapes = {tuple(jobs[child]["text_artifact"] for child in plan) for plan in plans}
+            if plans[0] and len(shapes) == 1:
+                pending.extend(zip(*plans, strict=True))
+            else:
+                incomplete.update(parents)
             continue
         if sum(row["attempts"] for row in copies) >= 2:
             continue
@@ -88,6 +106,10 @@ def dispatch_rows(store, topic, limit, retry_failed):
         JOIN extraction_jobs j ON j.id=a.target WHERE a.stage='dispatch_identity' AND j.topic=?""", (topic,))}
     selected = []
     with db:
+        for parent in incomplete - recorded:
+            store.attempt("dispatch_identity", parent, "skipped", metadata={
+                "reason": "incomplete_or_divergent_split_plan", "context_digest": digest,
+                "model": core.MODEL, "prompt_version": core.PROMPT_VERSION})
         for row in candidates:
             if row["id"] in current:
                 if len(selected) < limit:

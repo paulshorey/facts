@@ -186,7 +186,9 @@ Every normalize run, including `--existing-only` and `--retry-failed`, selects
 jobs whose root matches the current topic context, model and prompt version.
 Split children inherit eligibility through their parent's recorded split. Equivalent
 legacy roots and their matching split parts share the two-attempt limit. A failed
-copy requires an explicit retry, and a running or completed copy covers that work. An
+copy requires an explicit retry. A running, completed or triage-deferred copy
+covers that work. Incomplete or conflicting split histories are recorded on the
+parent for reconciliation while other jobs remain eligible. An
 older queued or failed row retains its ID, state, and evidence. Its first
 exclusion is recorded in a `dispatch_identity` attempt. Reverting the context
 allows eligible work for that identity to resume. The job limit counts eligible
@@ -604,6 +606,15 @@ if pending():
     store.client.abort_multipart_upload(**target, UploadId=upload_id)
 assert not pending()
 ```
+
+A kill or lost create response can leave an upload whose ID never reached stderr.
+The bucket has no expiry rule for unfinished uploads. To inventory them, paginate
+`list_multipart_uploads` with `Bucket=store.bucket` and `Prefix=store.prefix + "/"`;
+record each full key, upload ID and initiation time. For an unlogged ID, establish
+which writer created it from delivery records or provider logs. Confirm that writer
+has stopped. Set `key` to the listed key with the configured prefix and its
+following slash removed, use the listed upload ID, and verify removal as above.
+If ownership is unclear, retain the upload while reconciling it with other writers.
 
 Both commands print the messages this project wrote, such as a changed source file
 or a mismatched receipt. Errors from drivers (PostgreSQL, S3, the filesystem) can
