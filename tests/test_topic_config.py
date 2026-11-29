@@ -160,7 +160,9 @@ def test_new_topics_have_their_own_categories():
     # Terms match as word prefixes, so a short one must not be the start of a common word.
     assert categories(water, "Public supply withdrawals of 39 billion gallons per day, leading use") == ["public-supply", "use-estimates"]
     assert categories(water, "Average monthly water bill and shutoffs") == ["affordability"]
-    assert "demographics" not in categories(topic_config.resolve(load("unpaid-care")).taxonomy, "Caregivers reporting mental strain")
+    care = topic_config.resolve(load("unpaid-care")).taxonomy
+    assert "demographics" not in categories(care, "Caregivers reporting mental strain")
+    assert "demographics" in categories(care, "Men provided unpaid care") and "demographics" in categories(care, "Women provided unpaid care")
 
 
 def html_capture(store, topic, links):
