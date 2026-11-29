@@ -531,6 +531,51 @@ to record a fresh full verification. Transfers/repairs for one bundle share a
 local writer lock; concurrent writers on different hosts/bundles are unsupported,
 and this protocol does not claim provider compare-and-swap semantics.
 
+### Retention
+
+Every backup adds a full catalog copy to the bundle's object pool, and every
+organized export is a new folder. `prune` reports what a retention policy would
+free; it deletes nothing unless `--apply` is given:
+
+```bash
+.venv/bin/facts-handoff prune                      # report only: no locks, no writes
+.venv/bin/facts-handoff prune --keep-last 3 --keep-exports 2 --keep '<snapshot-sha256>'
+.venv/bin/facts-handoff prune --keep-last 3 --keep-exports 2 --keep '<snapshot-sha256>' --apply
+```
+
+A handoff snapshot is always kept when it is among the newest `--keep-last`
+(default 1), is named by `latest.json`, has a delivery receipt or repair record
+in the bundle, is linked by a PostgreSQL import receipt under
+`storage/deliveries/postgres/`, or is pinned with `--keep`. Pruning removes the
+other manifests and then the pool objects that no kept manifest references,
+including files left by an interrupted backup. Every manifest must load, and with
+`--apply` every object of a kept snapshot must be present, or nothing is deleted.
+
+Organized exports are pruned per topic under `exports/<topic>/organized-v1/`. A
+snapshot folder is kept when `latest.json` names it, it is among the newest
+`--keep-exports` (default 1) by `exported_at`, the catalog references a file in
+it, or no kept handoff snapshot records every one of its files with the same size
+and SHA-256. So run `backup` before pruning exports. A missing or dangling
+`latest.json` keeps every export of that topic, and so does a symlink or special
+file in or above the folder. `--apply` also re-hashes the pool copy of each export
+file it is about to delete and stops if one is damaged.
+
+The report gives counts and bytes for each category. It runs without locks, so a
+concurrent backup or export can make it stale; in particular, objects of a backup
+still in progress appear as belonging to no manifest. It creates and changes no
+project file; reading the WAL catalog can leave SQLite's own `-shm`/`-wal`
+sidecars, as other read-only commands do. `--apply` takes the collector and bundle
+writer locks, recomputes the plan under the same options (it does not replay an
+earlier report), refuses any symlinked path, deletes manifests before objects and
+saves the result under `storage/handoffs/prunes/`. A `.prune-*` folder left in an
+export directory by an interrupted run is counted in the report and never deleted
+automatically; inspect and remove it by hand. Only files directly inside a pool
+shard (`objects/<2 hex>/`) are swept; anything nested deeper is counted and left.
+Run it only while collection, export and backup are idle. `storage/backups/` is reported but never deleted, and
+the S3 replica is neither examined nor changed. With an external
+`--bundle`, PostgreSQL receipts are read from `--root`; pin snapshots that another
+root's imports depend on.
+
 Link a PostgreSQL import to the exact delivered artifact snapshot by importing
 from a restored root and supplying its verified delivery receipt:
 

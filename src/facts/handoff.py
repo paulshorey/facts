@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .artifact_store import DirectoryStore, S3Store, digest_file, ensure_object, safe_path, verify_object
 from .core import ROOT, dumps, now
-from .errors import FactsError, failure_message
+from .errors import FactsError, failure_message, ProjectError
 from .runtime import exclusive_writer, writer_lock
 
 VERSION = 'handoff.v2'
@@ -350,7 +350,7 @@ def receive(bundle, snapshot, remote, workers=4, progress=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['backup', 'verify', 'restore', 'deliver', 'receive', 'list', 'repair'])
+    parser.add_argument('command', choices=['backup', 'verify', 'restore', 'deliver', 'receive', 'list', 'repair', 'prune'])
     parser.add_argument('--root', type=Path, default=ROOT)
     parser.add_argument('--bundle', type=Path)
     parser.add_argument('--snapshot')
@@ -360,7 +360,13 @@ def main():
     parser.add_argument('--remote', action='store_true', help='List configured S3 rather than the local bundle')
     parser.add_argument('--object-digest', help='Repair this file digest; omit to repair the snapshot manifest')
     parser.add_argument('--confirm-repair', action='store_true', help='Explicitly replace only a quarantined damaged replica key')
+    parser.add_argument('--keep-last', type=int, default=1, help='Prune: newest handoff snapshots to keep')
+    parser.add_argument('--keep-exports', type=int, default=1, help='Prune: newest organized exports to keep per topic')
+    parser.add_argument('--keep', action='append', default=[], metavar='SNAPSHOT', help='Prune: also keep this handoff snapshot')
+    parser.add_argument('--apply', action='store_true', help='Prune: delete what the report lists; the default only reports')
     args = parser.parse_args(); bundle = args.bundle or args.root / 'storage/handoffs'
+    if (args.apply or args.keep or args.keep_last != 1 or args.keep_exports != 1) and args.command != 'prune':
+        parser.error('Retention options require prune')
     if args.remote and args.command != 'list':
         parser.error('--remote applies to list; use receive for independent remote verification')
     if (args.object_digest or args.confirm_repair) and args.command != 'repair':
@@ -370,6 +376,10 @@ def main():
     try:
         if args.command == 'backup':
             result = backup(args.root, bundle)
+        elif args.command == 'prune':
+            from .retention import prune
+            result = prune(args.root, bundle, keep_last=args.keep_last, keep_exports=args.keep_exports,
+                           pinned=args.keep, apply=args.apply)
         elif args.command == 'list':
             selected = (DirectoryStore(args.remote_directory) if args.remote_directory else S3Store()) if args.remote or args.remote_directory else DirectoryStore(bundle)
             result = list_snapshots(selected)
@@ -392,6 +402,9 @@ def main():
                           else receive(bundle, args.snapshot, remote, args.workers, progress))
         print(json.dumps(result, indent=2))
     except Exception as error:
+        if args.command == 'prune' and not args.apply and not isinstance(error, ProjectError):
+            # The report promises no writes, so it saves no traceback file either.
+            raise SystemExit(f'Handoff failed: {type(error).__name__}') from None
         # Project-authored messages are shown; driver errors can carry credentials and are not.
         raise SystemExit(failure_message('Handoff', error, args.root, 'handoff-'+args.command)) from None
 
