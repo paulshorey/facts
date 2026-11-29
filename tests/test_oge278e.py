@@ -33,7 +33,8 @@ DEFAULT = {
 }
 
 
-def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original"):
+def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original",
+           unruled_last_row=None, beside=None, untitled=None):
     """A cover page, one ruled page per form part, a second transactions page and an attached schedule."""
     tables = {**DEFAULT, **(changes or {})}
     order = [key for key in DEFAULT if key[1] is None]
@@ -61,11 +62,14 @@ def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, titl
                 put(600, 20, "Page 1 of 1")
             else:
                 put(600, 20, f"Page {printed} of {total}")
-            put(20, 44, f"Part {layout.part}: {layout.name}")
+            if key != untitled:
+                put(20, 44, f"Part {layout.part}: {layout.name}")
+            if key == beside:
+                put(775, 84, "x")
             width = 720 / (len(layout.columns) - 1)
             xs = [20, 50, *(50 + width * i for i in range(1, len(layout.columns)))]
             ys = [50 + 24 * i for i in range(len(rows) + 2)]
-            for y in ys:
+            for y in ys[:-1] if key == unruled_last_row else ys:
                 # Sheets sometimes draws one rule as several segments.
                 page.draw_line((xs[0], y), (300, y))
                 page.draw_line((300, y), (xs[-1], y))
@@ -113,7 +117,7 @@ def test_rows_keep_printed_cells_categories_and_locations():
     assert summary[(1, None)]["blank_numbered_rows"] == 1
     assert summary[(4, None)]["placeholders"] == ["1. | N/A"]
     assert summary[(2, None)]["placeholders"] == ["1. | See attached Schedule 1"]
-    assert (summary[(7, None)]["pages"], summary[(7, None)]["rows"], summary[(6, None)]["sections"]) == (2, 3, 2)
+    assert (summary[(7, None)]["pages"], summary[(7, None)]["rows"], len(summary[(6, None)]["section_labels"])) == (2, 3, 2)
     assert parsed["untabulated_pages"] == [{"first_pdf_page": 1, "last_pdf_page": 1, "label": "no table header"}]
     rows = {(row["part"], row["schedule"], row["section"], row["number"]): row for row in parsed["rows"]}
     asset = rows[(6, None, "INVESTMENT ACCOUNT #1", "2")]
@@ -151,6 +155,12 @@ def test_amounts_state_only_printed_bounds(expression, expected):
     assert parsed is None if expected is None else expected.items() <= parsed.items()
 
 
+def test_unnumbered_cell_outside_the_first_column_is_not_a_label():
+    parsed = oge278e.parse_filing(filing({(6, None): [["1", *ASSET], ["", "", "", "$1,001 - $15,000"], ["2", *ASSET]]}))
+    assert parsed["unresolved_reasons"] == {"no printed row number": 1}
+    assert {row["section"] for row in parsed["rows"] if row["part"] == 6} == {None}
+
+
 @pytest.mark.parametrize("row,reason", [
     (["1", "APPLE INC", "purchase", "13/40/2025", "$1,001 - $15,000"], "unrecognized transaction date"),
     (["1", "APPLE INC", "gift", "9/18/2025", "$1,001 - $15,000"], "unrecognized transaction type"),
@@ -181,6 +191,11 @@ def test_unreadable_rows_are_reported_and_never_saved(tmp_path, row, reason):
      "row 1.2 follows row 1"),
     ({"page_numbers": {5: 6}}, "printed page 6 of 11 does not follow page 4 of 11"),
     ({"changes": {(8, None): []}, "page_numbers": {10: 9, 11: 10}}, "ends on printed page 10 of 11"),
+    ({"unruled_last_row": (9, None)}, "numbered text under the table"),
+    ({"beside": (9, None)}, "text beside the table"),
+    ({"untitled": (2, "Schedule 1")}, "no table was read for Schedule 1"),
+    ({"changes": {(1, None): [["1.", "CIC Digital LLC", "", "", "Manager"], ["2."], ["4.", "Club", "", "", "President"]]}},
+     "row 4. follows row 2"),
 ])
 def test_structural_disagreement_saves_nothing(tmp_path, options, problem):
     root = catalog(tmp_path, (OFFICIAL, filing(**options)))
@@ -244,16 +259,31 @@ def test_reading_change_updates_the_row_in_place(tmp_path, monkeypatch):
     root = catalog(tmp_path, (OFFICIAL, filing()))
     run(root, collect=True)
     before = {item["id"] for item in items(root)}
-    monkeypatch.setattr(oge278e, "TRANSACTION_TYPES", {"purchase", "sale", "exchange", "gift"})
+    monkeypatch.setattr(oge278e, "FORM", "OGE Form 278e (annual)")
+    assert run(root, collect=True)["row_items_not_in_this_reading"] == []
+    after = items(root)
+    assert {item["id"] for item in after} == before
+    assert all(item["data"]["form"] == "OGE Form 278e (annual)" for item in after)
+
+
+def test_row_dropped_by_a_later_reading_is_kept_and_listed(tmp_path, monkeypatch):
+    root = catalog(tmp_path, (OFFICIAL, filing()))
     run(root, collect=True)
-    assert {item["id"] for item in items(root)} == before
+    monkeypatch.setattr(oge278e, "TRANSACTION_TYPES", {"sale"})
+    result = run(root, collect=True)
+    assert result["rows_unresolved"] == 2 and len(result["row_items_not_in_this_reading"]) == 2
+    assert len(items(root)) == 14
 
 
 def test_distinct_copies_must_agree_row_for_row(tmp_path):
     root = catalog(tmp_path / "same", (OFFICIAL, filing()), (MIRROR, filing(title="republished")))
     result = run(root, collect=True)
     assert result["comparison"]["distinct_pdfs"] == 2 and result["comparison"]["independent_comparison"]
-    assert len(items(root)) == 14
+    saved = items(root)
+    assert len(saved) == 14
+    first, second = (ref["locator"] for ref in saved[0]["references"])
+    assert first["sha256"] != second["sha256"] and "bbox" in first and "bbox" not in second
+    assert {source["sha256"] for source in result["sources"]} == {first["sha256"], second["sha256"]}
     altered = filing({(9, None): [["1.", "Rolex", "New York, New York", "Ten (10) US Open Tickets", "$52,000.00"]]})
     root = catalog(tmp_path / "differs", (OFFICIAL, filing()), (MIRROR, altered))
     with pytest.raises(ValueError, match="disagree"):

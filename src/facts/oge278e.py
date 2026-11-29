@@ -218,9 +218,10 @@ def read_page(page, pdf_page):
         if any(texts):
             result["rows"].append({"cells": texts, "crossing": crossing,
                                    "bbox": [round(xs[0], 1), round(top_y, 1), round(xs[-1], 1), round(bottom, 1)]})
-    below = [w for w in words if (w[1] + w[3]) / 2 >= bands[header][1]
-             and not (ys[0] <= (w[1] + w[3]) / 2 < ys[-1] and xs[0] <= (w[0] + w[2]) / 2 < xs[-1])]
-    result["outside"] = text_lines(below)
+    body = [w for w in words if (w[1] + w[3]) / 2 >= bands[header][1]]
+    result["beside"] = text_lines([w for w in body if (w[1] + w[3]) / 2 < ys[-1]
+                                   and not xs[0] <= (w[0] + w[2]) / 2 < xs[-1]])
+    result["outside"] = text_lines([w for w in body if (w[1] + w[3]) / 2 >= ys[-1]])
     return result
 
 
@@ -236,7 +237,7 @@ def check_row(layout, row):
     if "eif" in fields and fields["eif"] not in {"", "Yes", "No", "N/A"}:
         reasons.append("unrecognized EIF entry")
     amounts = {}
-    for name in AMOUNT_FIELDS & set(fields):
+    for name in (name for name in layout.fields if name in AMOUNT_FIELDS):
         if fields[name] and fields[name] != "N/A":
             parsed = parse_amount(fields[name])
             if parsed is None:
@@ -281,6 +282,10 @@ def parse_filing(pdf, filer=FILER):
                           f"Part {page['part']} has no known layout"))
             if page["header"] is not None:
                 problems.append(f"PDF page {page['pdf_page']}: unexpected table for part {page['part']}")
+            elif page["part"] is not None or page["schedule"]:
+                # A page that names a form part or schedule must yield its table.
+                problems.append(f"PDF page {page['pdf_page']}: no table was read for "
+                                f"{page['schedule'] or 'Part ' + str(page['part'])}")
             continue
         number_ = page["pdf_page"]
         header = page["header"]
@@ -306,6 +311,11 @@ def parse_filing(pdf, filer=FILER):
             problems.append(f"PDF page {number_}: Part {layout.part} follows Part {group['part']}")
         group.update(printed=page["printed_page"], pdf=number_, part=layout.part, total=page["printed_total"])
         part_pages.setdefault(key, []).append(number_)
+        if page["beside"]:
+            problems.append(f"PDF page {number_}: text beside the table: {page['beside'][:2]}")
+        if any(re.match(r"\d+(?:\.\d+[a-z]?)?\.?(?:\s|$)", line) for line in page["outside"]):
+            # A numbered line under the last rule is a row the rules did not enclose.
+            problems.append(f"PDF page {number_}: numbered text under the table: {page['outside'][:2]}")
         if page["outside"]:
             labels.append({"part": layout.part, "schedule": layout.schedule, "pdf_page": number_,
                            "kind": "outside_table", "text": " ".join(page["outside"])})
@@ -321,8 +331,8 @@ def parse_filing(pdf, filer=FILER):
                    "cells": dict(zip(layout.columns, texts)), "fields": dict(zip(layout.fields, texts[1:])),
                    "bbox": raw["bbox"], "crossing": raw["crossing"]}
             filled = [text for text in texts[1:] if text]
-            if not texts[0] and len(filled) == 1 and not extra and not raw["crossing"]:
-                # An unnumbered single-cell row is a printed account or section label.
+            if not texts[0] and len(filled) == 1 and texts[1] and not extra and not raw["crossing"]:
+                # An unnumbered row holding only its first text cell is a printed account or section label.
                 text = filled[0]
                 note = text.startswith("*")
                 labels.append({"part": layout.part, "schedule": layout.schedule, "pdf_page": number_,
@@ -330,12 +340,10 @@ def parse_filing(pdf, filer=FILER):
                 if not note and label_key(text) != label_key(run["section"] or ""):
                     run.update(section=text, fresh=True)
                 continue
-            if texts[0] and not filled and not extra:
-                row["status"] = "blank"
-                rows.append(row)
-                continue
+            blank = bool(texts[0]) and not filled and not extra
             placeholder = bool(texts[0]) and len(filled) == 1 and not extra and PLACEHOLDER.fullmatch(filled[0])
-            reasons = ["no printed row number"] if not texts[0] else [] if placeholder else check_row(layout, row)
+            reasons = (["no printed row number"] if not texts[0] else
+                       [] if placeholder or blank else check_row(layout, row))
             if extra:
                 reasons.append("text outside the form's columns")
             match = NUMBER.fullmatch(texts[0])
@@ -355,13 +363,18 @@ def parse_filing(pdf, filer=FILER):
                                     f"{'' if run['sub'] is None else '.' + str(run['sub'][0]) + run['sub'][1]} "
                                     f"in Part {layout.part}")
                 run.update(sub=sub, fresh=False)
-            row["status"] = "unresolved" if reasons else "placeholder" if placeholder else "parsed"
+            row["status"] = ("unresolved" if reasons else "placeholder" if placeholder else
+                             "blank" if blank else "parsed")
             if reasons:
                 row["reasons"] = reasons
             rows.append(row)
     for part in range(1, 10):
         if (part, None) not in part_pages:
             problems.append(f"Part {part} is missing")
+    for row in rows:
+        pointer = re.fullmatch(r"See attached (Schedule \w+)", next(iter(row["fields"].values())), re.I)
+        if row["status"] == "placeholder" and pointer and (row["part"], pointer[1]) not in part_pages:
+            problems.append(f"Part {row['part']} points to {pointer[1]}, which was not read")
     for schedule, group in previous.items():
         if group["printed"] != group["total"]:
             problems.append(f"{schedule or 'The form'} ends on printed page {group['printed']} of {group['total']}")
@@ -380,7 +393,8 @@ def parse_filing(pdf, filer=FILER):
                       "blank_numbered_rows": count["blank"],
                       "placeholders": [" | ".join(text for text in row["cells"].values() if text)
                                        for row in mine if row["status"] == "placeholder"],
-                      "sections": len({label_key(row["section"]) for row in mine if row["section"]})})
+                      "section_labels": sorted({label["text"] for label in labels if label["kind"] == "section"
+                                                and (label["part"], label["schedule"]) == key})})
     untabulated = []
     for page, label in other:
         if untabulated and untabulated[-1]["label"] == label and untabulated[-1]["last_pdf_page"] == page - 1:
@@ -431,7 +445,11 @@ def row_item(parsed, row, sources):
              "tags": [FORM, "financial disclosure", layout.name], "data": data,
              "dates": dates, "measurements": measurements}
     primary, *others = sources
-    extra = [{"source_id": sid, "capture_id": cid, "url": url, "locator": locator} for url, sid, cid in others]
+    # Another copy with different bytes agrees on the rows, not on where they sit on the page.
+    extra = [{"source_id": sid, "capture_id": cid, "url": url,
+              "locator": locator if digest == parsed["sha256"] else
+              {**{k: v for k, v in locator.items() if k != "bbox"}, "sha256": digest}}
+             for url, sid, cid, digest in others]
     identity = ident("item", TOPIC, "oge278e", parsed["sha256"], row["part"], row["schedule"], row["pdf_page"],
                      row["page_row"], row["number"])
     return identity, value, locator, primary, extra
@@ -491,15 +509,24 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
         if collect:
             if first["problems"]:
                 raise ValueError(f"The filing failed its checks; nothing was saved: {first['problems'][:5]}")
-            sources = [(url, sid, cid) for url, sid, cid, _ in copies]
+            sources = [(url, sid, cid, hashlib.sha256(data).hexdigest()) for url, sid, cid, data in copies]
             store = Store(root)
+            saved = set()
             with closing(store.db), store.db:
                 for row in first["rows"]:
                     if row["status"] != "parsed":
                         continue
-                    identity, value, locator, (_, sid, cid), extra = row_item(first, row, sources)
+                    identity, value, locator, (_, sid, cid, _), extra = row_item(first, row, sources)
                     store.item(topic, sid, cid, value, locator, existing_id=identity, additional_references=extra)
-            first["collected_items"] = first["rows_parsed"]
+                    saved.add(identity)
+                # Rows saved by an earlier reading that this one no longer yields are kept and reported.
+                marks = ",".join("?" * len(copies))
+                first["row_items_not_in_this_reading"] = sorted(
+                    iid for iid, in store.db.execute(
+                        f"""SELECT id FROM items WHERE topic=? AND capture IN ({marks}) AND json_extract(payload,
+                        '$.collection_metadata.extraction_context.type')='pdf_table_row'""",
+                        (topic, *(cid for _, _, cid, _ in copies))) if iid not in saved)
+            first["collected_items"] = len(saved)
         return first
 
 

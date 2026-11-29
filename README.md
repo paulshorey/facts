@@ -904,6 +904,11 @@ form and of the attached Schedule 1, the order of the parts and the printed row
 numbers. Numbering restarts only under a new printed account label. Any of
 these disagreements stops `--collect` before an item is saved.
 
+The same holds for text beside the table, numbered text under its last rule,
+and a page that names a part or schedule but yields no table. An unnumbered row
+holding only its first text cell is read as an account or section label, not a
+row. Each part's summary lists its distinct labels for review.
+
 A row is unresolved, reported with its reason and left unsaved, when it has no
 printed number, lacks a required cell, has text across a column rule, or holds a
 date, transaction type, EIF entry or amount the reader does not recognize.
@@ -919,8 +924,9 @@ ceiling. Only an exact printed amount becomes a measurement. The export pads
 those amounts with transparent parentheses. They are not printed and are
 dropped, so `$ 38,537,526` is a positive figure. Transaction dates keep the
 printed form beside an ISO date. An item identity derives from the PDF digest,
-part, page and row, so a rerun or a later change to the reading updates the row
-in place.
+part, page and row, so a rerun does not duplicate and a changed reading of the
+same row updates it in place. A row saved earlier that a later reading no
+longer yields is kept and listed under `row_items_not_in_this_reading`.
 
 The catalog holds three captures of the filing, from OGE, CNBC and CREW. All
 three have the same bytes, as did the official OGE copy fetched on November 28,
