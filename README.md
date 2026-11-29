@@ -985,6 +985,96 @@ their cells. The continued financing schedule repeats its account code and
 fiscal headers. The appropriations paragraph above the table gives the proposal
 for the budget year. Check the cited public law for the preceding enacted amount.
 
+### OGE Form 278e table rows
+
+`facts.oge278e` reads the table parts of the 2026 annual OGE Form 278e filed by
+Donald J. Trump from the saved PDF. It replaces model itemization of that filing
+with one item per printed row. No model or network call is involved.
+
+```bash
+.venv/bin/python -m facts.oge278e --format markdown   # read-only measurement
+.venv/bin/python -m facts.oge278e --rows --page 159   # rows of one PDF page as JSON
+.venv/bin/python -m facts.oge278e --collect           # save the parsed rows
+```
+
+The PDF is a Google Sheets export, and every table has ruled lines. The reader
+takes the columns and rows from those rules and places each word in the cell
+that contains it, so a wrapped cell stays with its row. It checks the printed
+header of every page against the form part, the `Page N of M` sequence of the
+form and of the attached Schedule 1, the order of the parts and the printed row
+numbers. Numbering restarts only under a new printed account label. Any of
+these disagreements stops `--collect` before an item is saved. A printed attachment
+reference must name a schedule that was read for that part, even when the pointer
+shares a row with other values or the row has no printed number.
+
+The same holds for a table page with a header and no rows, text beside the table, text under its last rule that is
+numbered or is not a note (one `*`, then text, within one column), and a page that names a part or
+schedule but yields no table. An unnumbered row
+holding only its first text cell is read as an account or section label, not a
+row. Each part's summary lists its distinct labels for review.
+
+A row is unresolved, reported with its reason and left unsaved, when it has no
+printed number, lacks a required cell, has text across a column rule, or holds a
+date, transaction type, EIF entry or amount the reader does not recognize.
+Blank numbered rows of the form and rows that state only `N/A` or
+`See attached Schedule 1` yield no item, and are unresolved when their printed
+number is not readable. `rows_total` counts filled rows only;
+`rows_blank` and `rows_placeholder` report the others beside it. A table page
+whose filer name cell names someone else, or cannot be located, stops
+collection. A blank name cell is tolerated. A copy with different bytes is cited by its own printed
+page numbers and row bounds.
+
+Each item keeps the part, schedule, account label, printed row number, printed
+and PDF page, the position and bounds of the row on its page, the PDF digest and
+every cell as printed. Value, income and transaction amounts stay the printed
+category, with the bounds that category states: `$1,001 - $15,000` has a low and
+a high, `Over $50,000,000` only a floor, `None (or less than $201)` only a
+ceiling. Only an exact printed amount becomes a measurement. The export pads
+those amounts with transparent parentheses. They are not printed and are
+dropped, so `$ 38,537,526` is a positive figure. Transaction dates keep the
+printed form beside an ISO date. An item identity derives from the PDF digest,
+part, page and row, so a rerun does not duplicate and a changed reading of the
+same row updates it in place. A row saved earlier that a later reading no
+longer yields is kept and listed under `row_items_not_in_this_reading`. Both this
+list and the before-run counts include earlier PDF editions at the filing’s source
+URLs. A refreshed PDF with a new digest retains its own citations and row IDs.
+Collection groups retained counts by earlier PDF digest in `retained_rows_by_previous_pdf`.
+
+The catalog holds three captures of the filing, from OGE, CNBC and CREW. All
+three have the same bytes, as did the official OGE copy fetched on November 28,
+2026, so they confirm the file and cannot cross-check a reading. Items cite the
+OGE capture first and the other two as additional references. If a later
+capture differs in bytes, each distinct PDF is parsed separately and collection
+stops unless they agree row for row, including the blank rows, placeholders
+and labels that yield no item.
+
+Measured on November 28, 2026 (SHA-256 `84b5987e…977ca402`, 927 pages):
+
+| Part | PDF pages | Rows | Parsed | Unresolved |
+| --- | --- | ---: | ---: | ---: |
+| 1 · Positions outside government | 2 | 4 | 4 | 0 |
+| 2 · Employment assets and income, Schedule 1 | 848–870 | 501 | 500 | 1 |
+| 3 · Employment agreements | 4 | 3 | 3 | 0 |
+| 4 · Compensation sources | 5 | 0 | 0 | 0 |
+| 5 · Spouse's employment assets | 6 | 11 | 11 | 0 |
+| 6 · Other assets and income | 7–158 | 6,181 | 6,181 | 0 |
+| 7 · Transactions | 159–845 | 21,285 | 21,285 | 0 |
+| 8 · Liabilities | 846 | 11 | 11 | 0 |
+| 9 · Gifts and travel reimbursements | 847 | 11 | 11 | 0 |
+| Total | | 28,007 | 28,006 | 1 |
+
+The unresolved row is Schedule 1 row 75 on PDF page 852, where the EIF cell
+reads `NA`. Part 2 on page 3 only points to Schedule 1, and Part 4 states `N/A`.
+The cover page, the 54-page Exhibit A trademark list (PDF pages 871–924) and
+the three instruction pages are not form tables and are not read. Part 7
+includes 83 transactions dated January 6–19, 2025, before the term began.
+
+The items the model extracted earlier from these captures remain in the catalog
+unchanged. Each run reports their count as `saved_items_before_this_run`.
+Row items carry the `pdf_table_row` locator and enter organized views as table
+observations. Row counts are counts of printed rows. An asset can appear under
+several accounts, and the reported ranges are not additive totals.
+
 Run `.venv/bin/python -m facts.portfolio` for topic coverage and concentration
 in the live local catalog. The measure counts distinct originating source URLs
 for sourced items other than headlines and resources. One publisher can have
