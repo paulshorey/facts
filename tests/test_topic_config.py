@@ -155,7 +155,12 @@ def test_grouping_rules_come_from_the_topic():
 def test_new_topics_have_their_own_categories():
     assert categories(topic_config.resolve(load("electric-reliability")).taxonomy, "State SAIDI excluding major event days") == ["duration", "major-events", "geography"]
     assert categories(topic_config.resolve(load("unpaid-care")).taxonomy, "ATUS eldercare providers by age group") == ["eldercare", "time-estimates", "demographics"]
-    assert "self-supplied" in categories(topic_config.resolve(load("household-water")).taxonomy, "Population on private wells by county")
+    water = topic_config.resolve(load("household-water")).taxonomy
+    assert "self-supplied" in categories(water, "Population on private wells by county")
+    # Terms match as word prefixes, so a short one must not be the start of a common word.
+    assert categories(water, "Public supply withdrawals of 39 billion gallons per day, leading use") == ["public-supply", "use-estimates"]
+    assert categories(water, "Average monthly water bill and shutoffs") == ["affordability"]
+    assert "demographics" not in categories(topic_config.resolve(load("unpaid-care")).taxonomy, "Caregivers reporting mental strain")
 
 
 def html_capture(store, topic, links):

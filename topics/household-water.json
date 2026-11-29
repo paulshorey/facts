@@ -23,8 +23,8 @@
       {"id": "access-plumbing", "terms": ["plumbing", "piped water", "hauled", "without running water", "access"]},
       {"id": "coverage-methods", "terms": ["methodolog", "coefficient", "survey", "american community survey", "american housing survey", "sampling", "definition"]},
       {"id": "geography", "terms": ["state", "county", "tribal", "rural", "urban", "territory"]},
-      {"id": "quality-compliance", "terms": ["violation", "contaminant", "lead", "safe drinking water", "boil water"]},
-      {"id": "affordability", "terms": ["affordab", "rate", "bill", "shutoff", "arrears"]},
+      {"id": "quality-compliance", "terms": ["violation", "contaminant", "lead service", "lead pipe", "lead level", "lead and copper", "safe drinking water", "boil water"]},
+      {"id": "affordability", "terms": ["affordab", "water rate", "water bill", "bills", "billing", "shutoff", "arrears"]},
       {"id": "other", "terms": []}
     ]
   },
