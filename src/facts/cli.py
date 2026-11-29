@@ -138,9 +138,10 @@ def reader_command(args):
             if args.refetch:
                 report = {"topic": args.topic, "edition": report["edition"], **report["refetch"]}
             elif args.search:
-                limit = args.limit if args.limit > 0 else report["searches"]["to_run"]
+                pending = refresh.pending_runs(reader.db, args.topic)[1]  # the rows and order the paid run uses
+                limit = args.limit if args.limit > 0 else len(pending)
                 report = {"topic": args.topic, "edition": report["edition"], "limit": limit,
-                          "would_run": report["searches"]["families"][:limit], "searches": report["searches"]}
+                          "would_run": [row["family"] for row in pending[:limit]], "searches": report["searches"]}
             print(json.dumps(report, indent=2))
         elif args.command == 'capture':
             from .core import capture_plan, plan_summary

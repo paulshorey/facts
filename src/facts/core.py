@@ -184,10 +184,11 @@ class Store:
                 self.db.execute("INSERT OR IGNORE INTO searches(id,topic,family,payload) VALUES (?,?,?,?)", (qid, topic["slug"], query["family"], dumps(query)))
         self.db.commit()
 
-    def source(self, topic, url, title="", published=None, family="import", search_id=None):
+    def source(self, topic, url, title="", published=None, family="import", search_id=None, *, keep=False):
+        """Record a source for a topic. `keep` leaves an existing source's title and publication date as saved."""
         url = canonical_url(url)
         sid = ident("source", url)
-        self.db.execute("INSERT INTO sources VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=CASE WHEN excluded.title!='' THEN excluded.title ELSE sources.title END,published=COALESCE(excluded.published,sources.published)", (sid, url, title or "", published, now()))
+        self.db.execute("INSERT INTO sources VALUES (?,?,?,?,?) ON CONFLICT(id) DO " + ("NOTHING" if keep else "UPDATE SET title=CASE WHEN excluded.title!='' THEN excluded.title ELSE sources.title END,published=COALESCE(excluded.published,sources.published)"), (sid, url, title or "", published, now()))
         known = self.db.execute("SELECT 1 FROM topic_sources WHERE topic=? AND source=?", (topic, sid)).fetchone()
         self.db.execute("INSERT OR IGNORE INTO topic_sources VALUES (?,?,?,?)", (topic, sid, family, search_id))
         if not known:
@@ -279,8 +280,9 @@ def parallel_search(payload):
 
 def save_search_results(store, topic, family, search_id, data, run=None):
     """Save one search response's sources, excerpts and headline items. `run` is an edition's
-    `search_runs` row: its records name the run, and a result whose excerpt capture already
-    existed adds no second headline. Returns how many of the sources are new to the topic."""
+    `search_runs` row: its records name the run, a source saved earlier keeps its title and
+    publication date (the result's own are in its capture), and a result the topic already has
+    a headline for adds no second one. Returns how many of the sources are new to the topic."""
     fresh = 0
     link = {"search_id": search_id, **({"search_run": run["id"], "edition": run["edition"]} if run else {})}
     for result in data.get("results", []):
@@ -289,13 +291,12 @@ def save_search_results(store, topic, family, search_id, data, run=None):
         except ValueError:
             continue
         known = store.db.execute("SELECT 1 FROM topic_sources t JOIN sources s ON s.id=t.source WHERE t.topic=? AND s.url=?", (topic, url)).fetchone()
-        sid = store.source(topic, url, result.get("title"), result.get("publish_date"), family, search_id)
+        sid = store.source(topic, url, result.get("title"), result.get("publish_date"), family, search_id, keep=bool(run))
         fresh += not known
         text = "\n\n".join(result.get("excerpts") or [])
-        seen = {r[0] for r in store.db.execute("SELECT id FROM captures WHERE source=?", (sid,))} if run else ()
         cid = store.capture(sid, "search_excerpt", result, text, {**link, "provider_search_id": data.get("search_id")})
-        if cid in seen:
-            continue
+        if run and store.db.execute("SELECT 1 FROM items WHERE topic=? AND capture=? AND kind='headline'", (topic, cid)).fetchone():
+            continue  # the same result, saved by an earlier search of this topic
         store.item(topic, sid, cid, {"kind": "headline", "title": result.get("title") or result["url"], "detail": text, "tags": [family], "published": result.get("publish_date")}, {"type": "search_result", **link})
     return fresh
 

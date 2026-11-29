@@ -124,6 +124,26 @@ def test_opening_records_the_window_and_queues_runs_without_touching_earlier_sea
     assert store.db.execute("SELECT previous_date_to FROM editions WHERE date_to='2026-11-25'").fetchone()[0] == NEW
 
 
+def test_window_start_survives_a_reload_of_the_edited_topic_file(store, monkeypatch):
+    # Any collector command reloads every topic file, so the stored cutoff can already be the new one.
+    write_topic(store.root, date_to=NEW)
+    store.load_topics()
+    assert json.loads(store.db.execute("SELECT payload FROM topics").fetchone()[0])["date_to"] == NEW
+    reader = triage.CatalogReader(store.root)
+    assert refresh.plan(reader, "topic", NEW, check_extraction=False)["edition"]["previous_date_to"] == OLD
+    reader.db.close()
+    report = refresh.open_edition(store, "topic", NEW)
+    assert report["previous_date_to"] == OLD
+    assert json.loads(store.db.execute("SELECT payload FROM search_runs").fetchone()[0])["advanced_settings"] == {"source_policy": {"after_date": OLD}}
+    # Without a stated cutoff the day the searches last succeeded is all that is left.
+    monkeypatch.setattr(refresh, "CUTOFF_SENTENCE", refresh.re.compile(r"no such sentence (\d{4})"))
+    store.db.execute("UPDATE searches SET updated='2026-10-17T02:00:00+00:00'")
+    assert refresh.previous_cutoff(store.db, "topic", "2026-11-25") == NEW  # the edition
+    store.db.execute("DELETE FROM search_runs"); store.db.execute("DELETE FROM editions")
+    assert refresh.previous_cutoff(store.db, "topic", NEW) == "2026-10-17"
+    store.db.rollback()
+
+
 def test_a_search_never_run_is_left_to_the_first_search(store):
     write_topic(store.root, date_to=NEW, searches=QUERIES + [{"family": "added", "objective": "o", "search_queries": ["q"]}])
     assert refresh.open_edition(store, "topic", NEW)["search_runs_queued"] == 2
@@ -160,6 +180,28 @@ def test_search_runs_are_new_records_and_a_repeated_result_adds_nothing(store, m
     # The second run completes the edition; a third call has nothing to send.
     assert refresh.run_searches(store, "topic", 5)["ran"] == 1
     assert refresh.run_searches(store, "topic", 5)["ran"] == 0 and len(sent) == 2
+
+
+def test_search_run_keeps_a_saved_source_and_gives_each_topic_its_headline(store, monkeypatch):
+    opened(store)
+    sid = core.ident("source", TRACKER)
+    source = tuple(store.db.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone())
+    retitled = {**result(TRACKER, published="2026-11-05"), "title": "Tracker, retitled"}
+    monkeypatch.setattr(core, "parallel_search", lambda payload: {"search_id": "second", "results": [retitled]})
+    before = counts(store)
+    assert refresh.run_searches(store, "topic", 1)["new_sources"] == 0
+    # The saved source row is not rewritten; the result as reported is kept in a new excerpt and headline.
+    assert tuple(store.db.execute("SELECT * FROM sources WHERE id=?", (sid,)).fetchone()) == source
+    assert counts(store) == {**before, "captures": before["captures"] + 1, "items": before["items"] + 1}
+    headline = json.loads(store.db.execute("SELECT payload FROM items WHERE source=? ORDER BY rowid DESC", (sid,)).fetchone()[0])
+    assert (headline["title"], headline["published"]) == ("Tracker, retitled", "2026-11-05")
+    # A result another topic already saved is still new to this topic: it gets its headline, once.
+    run = {"id": "search-run_other", "edition": "edition_other"}
+    data = {"search_id": "third", "results": [retitled]}
+    assert core.save_search_results(store, "other", "overview", "search_other", data, run=run) == 1
+    assert core.save_search_results(store, "other", "overview", "search_other", data, run={**run, "id": "search-run_later"}) == 0
+    assert store.db.execute("SELECT count(*) FROM items WHERE topic='other'").fetchone()[0] == 1
+    assert counts(store)["captures"] == before["captures"] + 1
 
 
 def test_failed_search_run_is_retried_a_bounded_number_of_times(store, monkeypatch):
@@ -345,6 +387,13 @@ def test_cli_previews_read_only_then_opens_and_bounds_the_paid_step(store, monke
     assert json.loads(run_cli(monkeypatch, capsys, store.root, "refresh", "--topic", "topic", "--date-to", NEW, "--open"))["search_runs_queued"] == 2
     pending = json.loads(run_cli(monkeypatch, capsys, store.root, "refresh", "--topic", "topic", "--search", "--dry-run", "--limit", "1"))
     assert pending["would_run"] == ["overview"] and pending["searches"]["to_run"] == 2
+    # The preview names the run the paid command would send: fewest attempts first.
+    import sqlite3
+    with sqlite3.connect(catalog) as db:
+        db.execute("UPDATE search_runs SET state='failed',attempts=1 WHERE family='overview'")
+    assert json.loads(run_cli(monkeypatch, capsys, store.root, "refresh", "--topic", "topic", "--search", "--dry-run", "--limit", "1"))["would_run"] == ["cases"]
+    with sqlite3.connect(catalog) as db:
+        db.execute("UPDATE search_runs SET state='queued',attempts=0 WHERE family='overview'")
     monkeypatch.setattr(core, "parallel_search", lambda payload: {"search_id": "s", "results": []})
     assert json.loads(run_cli(monkeypatch, capsys, store.root, "refresh", "--topic", "topic", "--search", "--limit", "1").split("\n", 1)[1])["ran"] == 1
     status = json.loads(run_cli(monkeypatch, capsys, store.root, "refresh", "--topic", "topic"))

@@ -22,7 +22,7 @@ from .runtime import exclusive_writer
 
 REFETCH_LIMIT = 25      # sources fetched again per run unless a limit is given
 SEARCH_RUN_ATTEMPTS = 3  # tries of one search run before it is left failed
-CUTOFF_SENTENCE = re.compile(r"\s*Evidence cutoff \d{4}-\d{2}-\d{2}\.")
+CUTOFF_SENTENCE = re.compile(r"\s*Evidence cutoff (\d{4}-\d{2}-\d{2})\.")
 
 
 def has_table(db, name):
@@ -48,7 +48,11 @@ def checked_date(value):
 
 def previous_cutoff(db, topic, date_to):
     """The cutoff the new window starts from: the latest earlier edition, else the topic
-    definition last loaded into the catalog, else the day its searches last succeeded."""
+    definition last loaded into the catalog, else the cutoff stated in the searches that
+    ran, else the day they last succeeded.
+
+    Every collector command reloads every topic file, so the stored definition may already
+    hold the new cutoff when the edition is opened; a search's saved request never changes."""
     earlier = [e["date_to"] for e in editions(db, topic) if e["date_to"] < date_to]
     if earlier:
         return earlier[-1]
@@ -56,6 +60,10 @@ def previous_cutoff(db, topic, date_to):
     stored = json.loads(row[0]).get("date_to") if row else None
     if stored and stored < date_to:
         return stored
+    stated = {day for payload, in db.execute("SELECT payload FROM searches WHERE topic=? AND state='succeeded'", (topic,))
+              for day in CUTOFF_SENTENCE.findall(json.loads(payload).get("objective") or "") if day < date_to}
+    if stated:
+        return max(stated)
     ran = db.execute("SELECT max(updated) FROM searches WHERE topic=? AND state='succeeded'", (topic,)).fetchone()[0]
     return ran[:10] if ran and ran[:10] < date_to else None
 
