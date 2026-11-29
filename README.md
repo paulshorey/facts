@@ -164,7 +164,10 @@ run is saved, including HTTP errors, and saved captures are never deleted;
 eligibility is derived from the saved captures and attempts. `capture --dry-run`
 reads the catalog and prints how many sources a run would select, by reason,
 without fetching or writing. `fallback` uses Parallel Extract for sources without a
-successful readable capture. An excerpt remains usable when full retrieval fails.
+successful readable direct or provider capture (`direct_http` or
+`provider_extract` with saved text); text saved another way, such as a search
+excerpt or an imported packet, does not exclude a source. An excerpt remains
+usable when full retrieval fails.
 `fallback` selects those sources in catalog order and does not skip one it has
 already sent: a source that came back without text, or whose request failed, is
 sent and paid for again on the next run, ahead of sources never tried. A rerun
