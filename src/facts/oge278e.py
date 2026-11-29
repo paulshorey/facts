@@ -191,6 +191,13 @@ def read_page(page, pdf_page):
         result["printed_page"], result["printed_total"] = int(match[1]), int(match[2])
     if not marks or result["part"] is None:
         return result
+    # The name cell sits between the "Filer's Name" caption and the part title. Page furniture is removed.
+    lines = top.split("\n")
+    start = next((i for i, line in enumerate(lines) if "Filer's Name" in line), None)
+    end = next(i for i, line in enumerate(lines) if re.match(r"Part \d+: ", line))
+    if start is not None and start < end:
+        name = re.sub(r"Filer's Name|(?:Schedule|Exhibit) \w+ for Part \d+|Page|Number|\d+ of \d+|\bI\b", " ", " ".join(lines[start:end]))
+        result["filer_name"] = " ".join(name.split())
     mark = marks[0]
     middle = (mark[1] + mark[3]) / 2
     horizontal, vertical = rules(page)
@@ -301,6 +308,9 @@ def parse_filing(pdf, filer=FILER):
             continue
         if page["attachment"] and page["attachment_part"] != layout.part:
             problems.append(f"PDF page {number_}: {page['attachment']} is printed for Part {page['attachment_part']}")
+        if page.get("filer_name", "") not in {filer, ""}:
+            # A blank name cell is tolerated; any other name means the page belongs to another filing.
+            problems.append(f"PDF page {number_}: the filer name cell reads {page.get('filer_name')!r}")
         if page.get("part_title") != layout.name:
             problems.append(f"PDF page {number_}: part title {page.get('part_title')!r} differs from the form")
         # Page continuity is checked separately for the form and each attached schedule.
@@ -422,22 +432,32 @@ def parse_filing(pdf, filer=FILER):
     reasons = Counter(reason for row in filled for reason in row.get("reasons", ()))
     return {"form": FORM, "filer": filer, "sha256": hashlib.sha256(pdf).hexdigest(), "pdf_pages": page_count,
             "parts": parts, "rows_total": len(filled),
+            # Numbered rows that report nothing are counted beside the filled rows, never among them.
+            "rows_blank": sum(row["status"] == "blank" for row in rows),
+            "rows_placeholder": sum(row["status"] == "placeholder" for row in rows),
             "rows_parsed": sum(row["status"] == "parsed" for row in filled),
             "rows_unresolved": sum(row["status"] == "unresolved" for row in filled),
             "unresolved_reasons": dict(sorted(reasons.items())), "untabulated_pages": untabulated,
             "problems": problems, "labels": labels, "rows": filled}
 
 
-def row_item(parsed, row, sources, topic=TOPIC):
-    """Build the catalog item, its locator and a content-independent identity for one parsed row."""
+def row_locator(row, digest):
+    return {"type": "pdf_table_row", "form": FORM, "part": row["part"], "schedule": row["schedule"],
+            "row": row["number"], "section": row["section"], "pdf_page": row["pdf_page"],
+            "printed_page": row["printed_page"], "printed_page_total": row["printed_total"],
+            "page_row": row["page_row"], "bbox": row["bbox"], "sha256": digest}
+
+
+def row_item(parsed, row, sources, topic=TOPIC, same_row=None):
+    """Build the catalog item, its locator and a content-independent identity for one parsed row.
+
+    `same_row` gives this row as read from each byte-different copy, keyed by digest.
+    """
     layout = LAYOUT[(row["part"], row["schedule"])]
     where = f"Part {row['part']}" + (f" {row['schedule']}" if row["schedule"] else "")
     fields = row["fields"]
     subject = next(text for text in fields.values() if text)
-    locator = {"type": "pdf_table_row", "form": FORM, "part": row["part"], "schedule": row["schedule"],
-               "row": row["number"], "section": row["section"], "pdf_page": row["pdf_page"],
-               "printed_page": row["printed_page"], "printed_page_total": row["printed_total"],
-               "page_row": row["page_row"], "bbox": row["bbox"], "sha256": parsed["sha256"]}
+    locator = row_locator(row, parsed["sha256"])
     data = {"form": FORM, "filer": parsed["filer"], "part": row["part"], "part_title": layout.name,
             "schedule": row["schedule"], "section": row["section"], "row": row["number"],
             "cells": row["cells"], **{name: text for name, text in fields.items() if name not in {"date"}}}
@@ -462,10 +482,9 @@ def row_item(parsed, row, sources, topic=TOPIC):
              "tags": [FORM, "financial disclosure", layout.name], "data": data,
              "dates": dates, "measurements": measurements}
     primary, *others = sources
-    # Another copy with different bytes agrees on the rows, not on where they sit on the page.
+    # A copy with different bytes is cited where it prints the row: its own page numbers and bounds.
     extra = [{"source_id": sid, "capture_id": cid, "url": url,
-              "locator": locator if digest == parsed["sha256"] else
-              {**{k: v for k, v in locator.items() if k != "bbox"}, "sha256": digest}}
+              "locator": locator if digest == parsed["sha256"] else row_locator(same_row[digest], digest)}
              for url, sid, cid, digest in others]
     identity = ident("item", topic, "oge278e", parsed["sha256"], row["part"], row["schedule"], row["pdf_page"],
                      row["page_row"], row["number"])
@@ -506,7 +525,7 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
         digests = {}
         for url, sid, cid, data in copies:
             digests.setdefault(hashlib.sha256(data).hexdigest(), data)
-        first, *rest = [parse_filing(data, filer) for data in digests.values()]
+        first, *rest = readings = [parse_filing(data, filer) for data in digests.values()]
         # Different bytes are parsed independently and must yield the same rows.
         for other in rest:
             if comparable(other) != comparable(first):
@@ -531,10 +550,16 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
             store = Store(root)
             saved = set()
             with closing(store.db), store.db:
-                for row in first["rows"]:
+                for _, sid, _, _ in copies:
+                    # Rows saved under a topic need the source listed for that topic.
+                    if not store.db.execute("SELECT 1 FROM topic_sources WHERE topic=? AND source=?",
+                                            (topic, sid)).fetchone():
+                        store.db.execute("INSERT INTO topic_sources VALUES (?,?,?,?)", (topic, sid, "oge-278e", None))
+                for index, row in enumerate(first["rows"]):
                     if row["status"] != "parsed":
                         continue
-                    identity, value, locator, (_, sid, cid, _), extra = row_item(first, row, sources, topic)
+                    same_row = {reading["sha256"]: reading["rows"][index] for reading in readings}
+                    identity, value, locator, (_, sid, cid, _), extra = row_item(first, row, sources, topic, same_row)
                     store.item(topic, sid, cid, value, locator, existing_id=identity, additional_references=extra)
                     saved.add(identity)
                 # Rows saved by an earlier reading that this one no longer yields are kept and reported.

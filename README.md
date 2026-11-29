@@ -915,7 +915,11 @@ A row is unresolved, reported with its reason and left unsaved, when it has no
 printed number, lacks a required cell, has text across a column rule, or holds a
 date, transaction type, EIF entry or amount the reader does not recognize.
 Blank numbered rows of the form and rows that state only `N/A` or
-`See attached Schedule 1` are counted and yield no item.
+`See attached Schedule 1` yield no item. `rows_total` counts filled rows only;
+`rows_blank` and `rows_placeholder` report the others beside it. A table page
+whose filer name cell names someone else stops collection, and a blank name
+cell is tolerated. A copy with different bytes is cited by its own printed
+page numbers and row bounds.
 
 Each item keeps the part, schedule, account label, printed row number, printed
 and PDF page, the position and bounds of the row on its page, the PDF digest and

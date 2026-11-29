@@ -34,7 +34,8 @@ DEFAULT = {
 
 
 def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original",
-           unruled_last_row=None, beside=None, untitled=None, schedule_part=2, with_schedule=True):
+           unruled_last_row=None, beside=None, untitled=None, schedule_part=2, with_schedule=True,
+           page_filer=None, numbered_from_one=False):
     """A cover page, one ruled page per form part, a second transactions page and an attached schedule."""
     tables = {**DEFAULT, **(changes or {})}
     order = [key for key in DEFAULT if key[1] is None]
@@ -55,13 +56,15 @@ def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, titl
             def put(x, y, text, **options):
                 page.insert_text((x, y), text, fontsize=5, **options)
 
-            printed = (page_numbers or {}).get(position, position)
-            put(20, 20, oge278e.FILER)
+            printed = (page_numbers or {}).get(position, position) - numbered_from_one
+            put(20, 12, "Filer's Name")
+            put(600, 12, "Page Number")
+            put(20, 20, (page_filer or {}).get(position, oge278e.FILER))
             if key[1]:
                 put(300, 30, f"{key[1]} for Part {schedule_part}")
                 put(600, 20, "Page 1 of 1")
             else:
-                put(600, 20, f"Page {printed} of {total}")
+                put(600, 20, f"Page {printed} of {total - numbered_from_one}")
             if key != untitled:
                 put(20, 44, f"Part {layout.part}: {layout.name}")
             if key == beside:
@@ -113,6 +116,7 @@ def test_rows_keep_printed_cells_categories_and_locations():
     parsed = oge278e.parse_filing(filing())
     assert parsed["problems"] == []
     assert (parsed["rows_total"], parsed["rows_parsed"], parsed["rows_unresolved"]) == (14, 14, 0)
+    assert (parsed["rows_blank"], parsed["rows_placeholder"]) == (1, 2)
     summary = {(part["part"], part["schedule"]): part for part in parsed["parts"]}
     assert summary[(1, None)]["blank_numbered_rows"] == 1
     assert summary[(4, None)]["placeholders"] == ["1. | N/A"]
@@ -284,13 +288,32 @@ def test_distinct_copies_must_agree_row_for_row(tmp_path):
     saved = items(root)
     assert len(saved) == 14
     first, second = (ref["locator"] for ref in saved[0]["references"])
-    assert first["sha256"] != second["sha256"] and "bbox" in first and "bbox" not in second
+    assert first["sha256"] != second["sha256"] and first["bbox"] == second["bbox"]
     assert {source["sha256"] for source in result["sources"]} == {first["sha256"], second["sha256"]}
     altered = filing({(9, None): [["1.", "Rolex", "New York, New York", "Ten (10) US Open Tickets", "$52,000.00"]]})
     root = catalog(tmp_path / "differs", (OFFICIAL, filing()), (MIRROR, altered))
     with pytest.raises(ValueError, match="disagree"):
         run(root, collect=True)
     assert items(root) == []
+
+
+def test_each_copy_is_cited_by_its_own_printed_page(tmp_path):
+    root = catalog(tmp_path, (OFFICIAL, filing()), (MIRROR, filing(numbered_from_one=True)))
+    run(root, collect=True)
+    trade = next(item for item in items(root) if "row 3 · TESLA INC" in item["title"])
+    first, second = (ref["locator"] for ref in trade["references"])
+    assert (first["pdf_page"], first["printed_page"], first["printed_page_total"]) == (9, 9, 11)
+    assert (second["pdf_page"], second["printed_page"], second["printed_page_total"]) == (9, 8, 10)
+    assert first["sha256"] != second["sha256"]
+
+
+def test_page_naming_another_filer_stops_collection(tmp_path):
+    root = catalog(tmp_path, (OFFICIAL, filing(page_filer={9: "Jane Q. Public"})))
+    assert "PDF page 9: the filer name cell reads 'Jane Q. Public'" in run(root)["problems"]
+    with pytest.raises(ValueError, match="nothing was saved"):
+        run(root, collect=True)
+    assert items(root) == []
+    assert oge278e.parse_filing(filing(page_filer={4: ""}))["problems"] == []
 
 
 def test_label_outside_a_sectioned_part_is_unresolved():
@@ -305,6 +328,9 @@ def test_topics_do_not_share_row_identities(tmp_path):
     saved = items(root)
     assert len(saved) == 28 and len({item["id"] for item in saved}) == 28
     assert sorted({item["topic"] for item in saved}) == ["another-topic", oge278e.TOPIC]
+    with closing(sqlite3.connect(root / "storage/catalog.sqlite")) as db:
+        links = db.execute("SELECT topic, family, count(*) FROM topic_sources GROUP BY 1, 2 ORDER BY 1").fetchall()
+    assert links == [("another-topic", "oge-278e", 1), (oge278e.TOPIC, "import", 1)]
 
 
 def test_missing_capture_is_reported(tmp_path):
