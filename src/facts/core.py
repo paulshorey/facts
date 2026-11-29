@@ -490,6 +490,10 @@ def capture_sources(store, topic="all", limit=200, workers=6, *, pacer=None, tri
     plan = capture_plan(store.db, topic, max_attempts)
     rows = [row for row, _ in plan["selected"][:len(plan["selected"]) if limit < 0 else limit]]
     print(f"capture plan {dumps(plan_summary(plan, limit))}", flush=True)
+    hosts = {}  # Submit hosts in turn, so workers are not all queued behind one host's pacing.
+    for row in rows:
+        hosts.setdefault(host_key(row["url"]), []).append(row)
+    rows = [group[i] for i in range(max(map(len, hosts.values()), default=0)) for group in hosts.values() if i < len(group)]
     for host, until in plan["cooling"].items():  # Also holds for a selected source that redirects to such a host.
         pacer.defer(host, (datetime.fromisoformat(until) - datetime.now(timezone.utc)).total_seconds())
     with futures.ThreadPoolExecutor(max_workers=workers) as pool:

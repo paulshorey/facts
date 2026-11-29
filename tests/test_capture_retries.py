@@ -191,8 +191,9 @@ def test_unresponsive_host_gets_one_request_per_remaining_source(tmp_path, monke
     outcomes = {url: [httpx.ReadTimeout("timed out")] for url in urls[:3]}
     calls = script(monkeypatch, {**outcomes, urls[3]: [httpx.ConnectError("reset"), 200]})
     capture_sources(store, workers=1, pacer=Clock().pacer(delay=0))
-    assert calls == [urls[0]] * 3 + [urls[1], urls[2], urls[3], urls[3]]
-    assert [data["tries"] for _, data in attempts(store)] == [3, 1, 1, 2]
+    # Hosts are submitted in turn: the first source of each host, then the rest of the slow host.
+    assert calls == [urls[0]] * 3 + [urls[3], urls[3], urls[1], urls[2]]
+    assert [data["tries"] for _, data in attempts(store)] == [3, 2, 1, 1]
     assert reasons(store)["reasons"] == {"retry_error": 3}
 
 
