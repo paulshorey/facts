@@ -764,8 +764,11 @@ its account, title, columns, headings, rows, cells, units, printed pages and pan
 bounds. Otherwise it is listed under `unresolved` with its reason and nothing
 from it is saved; the other schedules in the run are unaffected. Reasons include
 a malformed identification code, a row without a value for every column, a cell
-outside its column, a decimal outside a section stated in percent, and a
-difference between the copies. Without `--collect` the command reads only saved
+outside its column, a decimal outside a section stated in percent, a caption
+line without a colon above a section heading at the same indent (a wrapped
+heading continues at a deeper indent), and a difference between the copies. A
+schedule found only in the chapter is listed as `missing from full volume`.
+Without `--collect` the command reads only saved
 captures. With it, a chapter that is not saved yet is fetched from GovInfo once.
 
 Each cell records the account code, schedule, printed page, PDF page in each
@@ -780,16 +783,24 @@ employment row label, and percent from a section heading such as
 Cells saved by the earlier commands keep their identities and stored text. The
 general reader matches them by account, schedule, printed page, row and column,
 checks that the printed expression is unchanged, and writes only the cells that
-are missing. A changed expression stops that schedule as
+are missing. A changed expression, or a saved cell of that schedule that the
+reader does not produce at the same locator, stops the schedule as
 `conflicts with saved cells`. Totals in the four neighboring object schedules
 keep the `Personnel compensation:` subsection in their saved hierarchy; the
-general reader closes a subsection when a row outdents.
+general reader closes a subsection when a row outdents. The top-level heading
+stays in the hierarchy of later rows printed at its own indent until another
+top-level heading replaces it, so a line such as `Rounding adjustment` after the
+`Appropriations:` section, or net totals in a financing schedule that prints no
+`Budget authority and outlays, net:` heading, carries the preceding section.
 
 Measured read-only on November 28, 2026 against the saved volume and all thirty
-GovInfo chapters: 4,259 schedules in 1,841 accounts, 4,253 verified in both
-copies (205,522 cells) and 6 unresolved. The six are two State Department loan
-accounts whose identification codes are printed without a fund type
-(`020–4618–0- -151`, `020–4617–0- -155`). The Legislative Branch chapter gives
+GovInfo chapters: 4,259 schedules in 1,841 accounts, 4,253 matching in both
+copies. Three of those are since left unresolved, which leaves 4,250 schedules
+and 205,153 cells (recounted from the volume alone). The nine unresolved are two
+State Department loan accounts whose identification codes are printed without a
+fund type (`020–4618–0- -151`, `020–4617–0- -155`, three schedules each) and
+three Federal student loan schedules (`091–4253`, `091–4251`, `091–0230`) that
+repeat their rows under program captions such as `STAFFORD`. The Legislative Branch chapter gives
 134 schedules and 4,626 cells, of which 474 were saved before.
 
 The `account` field is the heading printed above the schedule, in capitals. It

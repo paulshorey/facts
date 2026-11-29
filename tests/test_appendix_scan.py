@@ -60,6 +60,8 @@ def schedules_pdf(leading_pages=0, fault=None):
         put(opening, 110, 84, "FIRST ACCOUNT", 8, "tiro")
         put(opening, 36, 96, "For necessary expenses of the first account.", 8, "tiro")
         header(opening, 0, 130, FINANCING, "001-0001" if fault == "account_code" else FIRST)
+        if fault == "caption":
+            put(opening, 51.8, 138, "EXAMPLE PROGRAM")   # a caption at the indent of the heading below it
         put(opening, 51.8, 145, "Obligations by program activity:", font="FixtureBold")
         row(opening, 0, 153, "0001", "Direct program ..........", ["1", "........", "1,234"])
         put(opening, 51.8, 161, "Budgetary resources:", font="FixtureBold")
@@ -95,8 +97,13 @@ def schedules_pdf(leading_pages=0, fault=None):
 
         # Right panel: the first account's financing schedule repeats its header.
         put(following, 276 + 100, 60, "FIRST ACCOUNT—Continued", 8, "tiro")
-        header(following, 276, 96, "Program and Financing—Continued", FIRST)
-        row(following, 276, 110, "4180", "Budget authority, net (total) ..", ["5", "6", "7"], indent=51.8)
+        fewer = fault == "columns"
+        header(following, 276, 96, "Program and Financing—Continued", FIRST, COLUMNS[:2] if fewer else COLUMNS)
+        row(following, 276, 110, "4180", "Budget authority, net (total) ..", ["5", "6"] if fewer else ["5", "6", "7"],
+            indent=51.8)
+        if fault == "extra":
+            header(following, 276, 150, "Status of Funds (in millions of dollars)", FIRST)
+            row(following, 276, 165, "0100", "Balance, start of year ....", ["1", "2", "3"], indent=51.8)
         return doc.tobytes()
 
 
@@ -142,7 +149,8 @@ def test_scan_finds_schedules_panels_and_continuations():
 
 @pytest.mark.parametrize("fault,reason", [
     ("account_code", "unrecognized identification code"), ("short_row", "incomplete row"),
-    ("decimal", "no stated unit"), ("interrupted", "coded row after the schedule ended")])
+    ("decimal", "no stated unit"), ("interrupted", "coded row after the schedule ended"),
+    ("caption", "section heading without a colon"), ("columns", "fiscal columns change at continuation")])
 def test_unreadable_schedule_is_reported_not_guessed(fault, reason):
     found = {s.schedule: s for s in appendix_scan.scan(schedules_pdf(fault=fault)).schedules}
     assert any(p.startswith(reason) for p in found[FINANCING].problems)
@@ -232,6 +240,30 @@ def test_saved_cells_keep_their_identity_and_block_conflicts(tmp_path):
     after = saved_items(root)
     assert after[earlier] == before[earlier] and after[other] == before[other]
     assert len(after) == 2 + 17
+
+
+def test_saved_cell_the_reader_does_not_produce_stops_its_schedule(tmp_path):
+    root = collector(tmp_path)
+    store = Store(root)
+    with closing(store.db), store.db:
+        sid, cid = store.db.execute("SELECT c.source, c.id FROM captures c JOIN sources s ON s.id=c.source "
+                                    "WHERE s.url=?", (appendix.VOLUME,)).fetchone()
+        # Saved on another printed page than the one the general reader gives this row.
+        store.item(appendix.TOPIC, sid, cid, {"kind": "statistic", "original_text": "3"},
+                   {"type": "pdf_schedule_cell", "printed_page": 7, "pdf_page": 4, "account_code": SECOND,
+                    "schedule": "Employment Summary", "row": "1001", "column": "2025 actual"})
+    result = appendix.run_schedules(root, ["2-3"], collect=True)
+    assert [(u["schedule"], u["status"], u["reasons"]) for u in result["unresolved"]] == [
+        ("Employment Summary", "conflicts with saved cells", ["saved cell not read: printed page 7, row 1001, 2025 actual"])]
+    assert len(saved_items(root)) == 1 + 24
+
+
+def test_schedule_only_in_the_chapter_is_reported(tmp_path):
+    root = collector(tmp_path, chapter_fault="extra")
+    result = appendix.run_schedules(root, ["2-3"], collect=True)
+    assert [(u["schedule"], u["status"]) for u in result["unresolved"]] == [
+        ("Status of Funds (in millions of dollars)", "missing from full volume")]
+    assert (result["summary"]["schedules"], result["summary"]["verified"], len(saved_items(root))) == (5, 4, 27)
 
 
 def test_second_copy_is_fetched_only_when_collecting(tmp_path, monkeypatch):

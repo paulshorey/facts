@@ -284,6 +284,10 @@ class _Table:
         if self.heading:
             if code is not None or values or label is None:
                 return self.fail(f"label without values or code: {self.heading[1][:60]}")
+            if labels[0].x0 <= self.heading[0]:
+                # A wrapped heading continues at a deeper indent. A line without a colon followed by a
+                # heading at its own indent is a separate caption, which this reader does not place.
+                return self.fail(f"section heading without a colon: {self.heading[1][:60]}")
             self.heading = (self.heading[0], self.heading[1] + " " + label)
             if label.endswith(":"):
                 self._section(*self.heading)
@@ -315,7 +319,8 @@ class _Table:
     def _row(self):
         code, x, parts, values = (self.pending[k] for k in ("code", "x", "parts", "values"))
         self.pending = None
-        if len(values) != len(self.edges):
+        if not len(values) == len(self.edges) == len(self.schedule.columns):
+            # A continuation header can print a different number of columns than the opening one.
             return self.fail("incomplete row")
         cells = []
         for token, edge, column in zip(values, self.edges, self.schedule.columns, strict=True):

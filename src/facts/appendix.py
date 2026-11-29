@@ -423,6 +423,9 @@ def _process_schedules(root, chapters, collect, account):
     by_page = defaultdict(list)
     for schedule in appendix_scan.scan(volume[2]).schedules:
         by_page[schedule.segments[0]["printed_page"]].append(schedule)
+    saved_in = defaultdict(set)
+    for key in saved:
+        saved_in[key[:2]].add(key)
     downloads, reports, unresolved, tables, writes = {}, [], [], [], []
     for chapter in chapters:
         title, url = CHAPTERS[chapter], CHAPTER_URL.format(chapter)
@@ -444,9 +447,10 @@ def _process_schedules(root, chapters, collect, account):
         entry["sha256"] = hashlib.sha256(pdf).hexdigest()
         second = appendix_scan.scan(pdf)
         others = {(s.key, s.segments[0]["printed_page"]): s for s in second.schedules}
-        accounts = set()
+        accounts, compared = set(), set()
         for page in sorted(second.printed_pages):
             for schedule in by_page.get(page, []):
+                compared.add((schedule.key, page))
                 if account and schedule.account_code != account:
                     continue
                 accounts.add(schedule.account_code)
@@ -467,6 +471,9 @@ def _process_schedules(root, chapters, collect, account):
                         reasons = [f"row {loc['row']}, {loc['column']}: saved {saved[cell_key(loc)]}, read {v['original_text']}"
                                    for loc, _, v in cells
                                    if saved.get(cell_key(loc), v["original_text"]) != v["original_text"]]
+                        # A saved cell this reading does not produce would be written again under another locator.
+                        unread = saved_in[schedule.key] - {cell_key(loc) for loc, _, _ in cells}
+                        reasons += [f"saved cell not read: printed page {k[2]}, row {k[3]}, {k[5]}" for k in sorted(unread)]
                         status = "conflicts with saved cells" if reasons else "verified"
                 if status != "verified":
                     entry["unresolved"] += 1
@@ -481,6 +488,14 @@ def _process_schedules(root, chapters, collect, account):
                 writes.append((chapter, fresh))
                 if account:
                     tables.append({**appendix_scan.comparable(schedule), "chapter": title})
+        for (key, page), other in others.items():
+            if (key, page) in compared or (account and other.account_code != account):
+                continue
+            accounts.add(other.account_code)
+            entry["schedules"] += 1
+            entry["unresolved"] += 1
+            unresolved.append({"chapter": chapter, "account_code": other.account_code, "schedule": other.schedule,
+                               "printed_page": page, "status": "missing from full volume", "reasons": []})
         entry["accounts"] = len(accounts)
     if collect:
         store = Store(root)
