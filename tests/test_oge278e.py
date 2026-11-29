@@ -1,0 +1,266 @@
+from contextlib import closing
+import json
+import sqlite3
+
+import pymupdf
+import pytest
+
+from facts import oge278e
+from facts.core import Store
+from facts.organize_fields import adapt_item
+
+
+OFFICIAL, MIRROR = "https://ethics.example.gov/filing.pdf", "https://news.example.com/filing.pdf"
+ASSET = ["***CARNIVAL CORP", "N/A", "$1,001 - $15,000", "Dividend", "None (or less than $201)"]
+DEFAULT = {
+    (1, None): [["1.", "CIC Digital LLC", "Palm Beach, FL", "Limited Liability Company", "Manager", "03/2022", "Present"],
+                ["2."]],
+    (2, None): [["1.", "See attached Schedule 1"]],
+    (3, None): [["1.", "Screen Actors Guild", "Burbank, CA", "Pension plan", "1992"]],
+    (4, None): [["1.", "N/A"]],
+    (5, None): [["1.", "Melania LLC", "N/A", "None (or less than $1,001)", "", "None (or less than $201)"]],
+    (6, None): [["", "INVESTMENT ACCOUNT #1"], ["1", *ASSET],
+                ["2", ["NETFLIX INC", "DUE 11/15/2029"], "Yes", "Over $50,000,000", "INTEREST", "Over $5,000,000"],
+                ["", "INVESTMENT ACCOUNT #2"], ["1", *ASSET]],
+    (7, None): [["", "INVESTMENT ACCOUNT #1"], ["1", "ISHARES SILVER SHARES", "purchase", "9/18/2025", "$250,001 - $500,000"],
+                ["2", "APPLE INC", "Sale", "12/1/2025", "$1,001 - $15,000"]],
+    (8, None): [["1.", "Axos Bank", "Trump Tower (mortgage)", "Over $50,000,000", "2022", "4.25%", "Matures in 2032"]],
+    (9, None): [["1.", "Rolex", "New York, New York", "Ten (10) US Open Tickets", "$25,000.00"]],
+    (2, "Schedule 1"): [["1", "40 Wall Street LLC", "Location: New York, NY", "N/A", "$1,000,001 to $5,000,000", "Rent",
+                         "$ 38,537,526", "DJT Holdings LLC: 100%"],
+                        ["1.1", "U.S Bank Account", "", "N/A", "15,001 to 25,000 Euro", "Interest", "6,738,799 GBP", ""],
+                        ["1.1a", "Wallet", "", "N/A", "", "", "", ""]],
+}
+
+
+def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original"):
+    """A cover page, one ruled page per form part, a second transactions page and an attached schedule."""
+    tables = {**DEFAULT, **(changes or {})}
+    order = [key for key in DEFAULT if key[1] is None]
+    pages = [(key, tables[key]) for key in order]
+    if second_part_seven_page:
+        index = order.index((7, None)) + 1
+        pages.insert(index, ((7, None), [["", "INVESTMENT ACCOUNT #1"],
+                                         ["3", "TESLA INC", "purchase", "1/6/2025", "$15,001 - $50,000"]]))
+    total = len(pages) + 1
+    with pymupdf.open() as doc:
+        doc.set_metadata({"title": title})
+        doc.new_page(width=792, height=612).insert_text((100, 100), f"{oge278e.FILER} cover page", fontsize=8)
+        schedule = [((2, "Schedule 1"), tables[(2, "Schedule 1")])]
+        for position, (key, rows) in enumerate(pages + schedule, 2):
+            layout = oge278e.LAYOUT[key]
+            page = doc.new_page(width=792, height=612)
+
+            def put(x, y, text, **options):
+                page.insert_text((x, y), text, fontsize=5, **options)
+
+            printed = (page_numbers or {}).get(position, position)
+            put(20, 20, oge278e.FILER)
+            if key[1]:
+                put(300, 30, f"{key[1]} for Part {key[0]}")
+                put(600, 20, "Page 1 of 1")
+            else:
+                put(600, 20, f"Page {printed} of {total}")
+            put(20, 44, f"Part {layout.part}: {layout.name}")
+            width = 720 / (len(layout.columns) - 1)
+            xs = [20, 50, *(50 + width * i for i in range(1, len(layout.columns)))]
+            ys = [50 + 24 * i for i in range(len(rows) + 2)]
+            for y in ys:
+                # Sheets sometimes draws one rule as several segments.
+                page.draw_line((xs[0], y), (300, y))
+                page.draw_line((300, y), (xs[-1], y))
+            for x in xs:
+                page.draw_line((x, ys[0]), (x, ys[-1]))
+            for x, name in zip(xs, layout.columns):
+                put(x + 2, ys[0] + 10, name)
+            for y, row in zip(ys[1:], rows):
+                for x, cell in zip(xs, row):
+                    for line, text in enumerate(cell if isinstance(cell, list) else [cell]):
+                        if text.startswith("$ "):
+                            # The transparent padding Google Sheets writes around accounting-format numbers.
+                            put(x + 2, y + 10, "(", fill_opacity=0)
+                            put(x + 8, y + 10, text)
+                            put(x + 70, y + 10, ")", fill_opacity=0)
+                        else:
+                            put(x + 2, y + 10 + 7 * line, text)
+            if key[1]:
+                put(60, ys[-1] + 12, "*A note printed under the table.")
+        return doc.tobytes()
+
+
+def catalog(root, *copies):
+    store = Store(root)
+    with closing(store.db), store.db:
+        for url, pdf in copies:
+            store.capture(store.source(oge278e.TOPIC, url), "direct_http", pdf, "", {})
+    return root
+
+
+def run(root, **options):
+    return oge278e.run(root, urls=(OFFICIAL, MIRROR), **options)
+
+
+def items(root):
+    with closing(sqlite3.connect(root / "storage/catalog.sqlite")) as db:
+        return [json.loads(raw) for raw, in db.execute("SELECT payload FROM items ORDER BY id")]
+
+
+def test_rows_keep_printed_cells_categories_and_locations():
+    parsed = oge278e.parse_filing(filing())
+    assert parsed["problems"] == []
+    assert (parsed["rows_total"], parsed["rows_parsed"], parsed["rows_unresolved"]) == (14, 14, 0)
+    summary = {(part["part"], part["schedule"]): part for part in parsed["parts"]}
+    assert summary[(1, None)]["blank_numbered_rows"] == 1
+    assert summary[(4, None)]["placeholders"] == ["1. | N/A"]
+    assert summary[(2, None)]["placeholders"] == ["1. | See attached Schedule 1"]
+    assert (summary[(7, None)]["pages"], summary[(7, None)]["rows"], summary[(6, None)]["sections"]) == (2, 3, 2)
+    assert parsed["untabulated_pages"] == [{"first_pdf_page": 1, "last_pdf_page": 1, "label": "no table header"}]
+    rows = {(row["part"], row["schedule"], row["section"], row["number"]): row for row in parsed["rows"]}
+    asset = rows[(6, None, "INVESTMENT ACCOUNT #1", "2")]
+    assert asset["cells"]["Description"] == "NETFLIX INC DUE 11/15/2029"
+    assert asset["amounts"] == {
+        "value": {"expression": "Over $50,000,000", "currency": "USD", "form": "over", "above": 50000000},
+        "income_amount": {"expression": "Over $5,000,000", "currency": "USD", "form": "over", "above": 5000000}}
+    assert rows[(6, None, "INVESTMENT ACCOUNT #2", "1")]["amounts"]["value"] == {
+        "expression": "$1,001 - $15,000", "currency": "USD", "form": "range", "low": 1001, "high": 15000}
+    trade = rows[(7, None, "INVESTMENT ACCOUNT #1", "3")]
+    assert (trade["pdf_page"], trade["printed_page"], trade["page_row"], trade["date"]) == (9, 9, 2, "2025-01-06")
+    assert trade["fields"] == {"description": "TESLA INC", "type": "purchase", "date": "1/6/2025",
+                               "amount": "$15,001 - $50,000"}
+    schedule = rows[(2, "Schedule 1", None, "1")]
+    # The transparent parentheses are not part of the printed amount.
+    assert schedule["cells"]["Income Amount"] == "$ 38,537,526"
+    assert schedule["amounts"]["income_amount"]["amount"] == 38537526
+    foreign = rows[(2, "Schedule 1", None, "1.1")]["amounts"]
+    assert (foreign["value"]["currency"], foreign["value"]["low"], foreign["value"]["high"]) == ("EUR", 15001, 25000)
+    assert (foreign["income_amount"]["currency"], foreign["income_amount"]["amount"]) == ("GBP", 6738799)
+    assert [label for label in parsed["labels"] if label["kind"] == "outside_table"] == [
+        {"part": 2, "schedule": "Schedule 1", "pdf_page": 12, "kind": "outside_table",
+         "text": "*A note printed under the table."}]
+
+
+@pytest.mark.parametrize("expression,expected", [
+    ("None (or less than $1,001)", {"form": "none_or_less_than", "below": 1001}),
+    ("$250,000.00", {"form": "exact", "amount": 250000}),
+    ("$ 10,361,458.68", {"form": "exact", "amount": 10361458.68}),
+    ("14,151,905. EURO", {"form": "exact", "amount": 14151905, "currency": "EUR"}),
+    ("$15,001 - $1,001", None), ("38,537,526", None), ("about $5", None), ("$5 Euro", None),
+])
+def test_amounts_state_only_printed_bounds(expression, expected):
+    parsed = oge278e.parse_amount(expression)
+    assert parsed is None if expected is None else expected.items() <= parsed.items()
+
+
+@pytest.mark.parametrize("row,reason", [
+    (["1", "APPLE INC", "purchase", "13/40/2025", "$1,001 - $15,000"], "unrecognized transaction date"),
+    (["1", "APPLE INC", "gift", "9/18/2025", "$1,001 - $15,000"], "unrecognized transaction type"),
+    (["1", "APPLE INC", "purchase", "9/18/2025", "roughly $9,000"], "unrecognized amount expression"),
+    (["1", "", "purchase", "9/18/2025", "$1,001 - $15,000"], "missing description"),
+    (["1", "A DESCRIPTION LONG ENOUGH TO RUN ACROSS THE RULE " * 3, "", "9/18/2025", "$1,001 - $15,000"],
+     "text crosses a column rule"),
+])
+def test_unreadable_rows_are_reported_and_never_saved(tmp_path, row, reason):
+    pdf = filing({(7, None): [["", "INVESTMENT ACCOUNT #1"], row,
+                              ["2", "APPLE INC", "Sale", "12/1/2025", "$1,001 - $15,000"]]})
+    result = run(catalog(tmp_path, (OFFICIAL, pdf)), collect=True)
+    unresolved = [r for r in result["rows"] if r["status"] == "unresolved"]
+    assert len(unresolved) == 1 and reason in unresolved[0]["reasons"]
+    assert result["unresolved_reasons"][reason] == 1
+    assert reason in oge278e.report(result)
+    saved = items(tmp_path)
+    assert len(saved) == result["rows_parsed"] == result["rows_total"] - 1
+    assert not any(row[1] and row[1][:9] in item["original_text"] for item in saved if "Part 7" in item["title"]
+                   and "row 1 " in item["title"])
+
+
+@pytest.mark.parametrize("options,problem", [
+    ({"changes": {(7, None): [["1", "APPLE INC", "Sale", "12/1/2025", "$1,001 - $15,000"],
+                              ["3", "APPLE INC", "Sale", "12/2/2025", "$1,001 - $15,000"]]},
+      "second_part_seven_page": False}, "row 3 follows row 1"),
+    ({"changes": {(2, "Schedule 1"): [["1", "40 Wall Street LLC"], ["1.2", "U.S Bank Account"]]}},
+     "row 1.2 follows row 1"),
+    ({"page_numbers": {5: 6}}, "printed page 6 of 11 does not follow page 4 of 11"),
+    ({"changes": {(8, None): []}, "page_numbers": {10: 9, 11: 10}}, "ends on printed page 10 of 11"),
+])
+def test_structural_disagreement_saves_nothing(tmp_path, options, problem):
+    root = catalog(tmp_path, (OFFICIAL, filing(**options)))
+    result = run(root)
+    assert any(problem in entry for entry in result["problems"]), result["problems"]
+    with pytest.raises(ValueError, match="nothing was saved"):
+        run(root, collect=True)
+    assert items(root) == []
+
+
+def test_row_without_its_number_breaks_the_sequence(tmp_path):
+    pdf = filing({(7, None): [["", "APPLE INC", "purchase", "9/18/2025", "$1,001 - $15,000"],
+                              ["2", "APPLE INC", "Sale", "12/1/2025", "$1,001 - $15,000"]]})
+    result = run(catalog(tmp_path, (OFFICIAL, pdf)))
+    assert result["unresolved_reasons"] == {"no printed row number": 1}
+    assert any("row 2 follows row None" in entry for entry in result["problems"])
+    with pytest.raises(ValueError, match="nothing was saved"):
+        run(tmp_path, collect=True)
+
+
+def test_changed_header_is_a_problem(monkeypatch):
+    pdf = filing()
+    layout = oge278e.LAYOUT[(9, None)]
+    changed = oge278e.Layout(9, None, layout.name, "fact", (*layout.columns[:-1], "Amount"), layout.fields, layout.required)
+    monkeypatch.setitem(oge278e.LAYOUT, (9, None), changed)
+    assert any("differs from Part 9" in entry for entry in oge278e.parse_filing(pdf)["problems"])
+
+
+def test_collection_replays_identities_and_cites_every_copy(tmp_path):
+    pdf = filing()
+    root = catalog(tmp_path, (MIRROR, pdf), (OFFICIAL, pdf))
+    preview = run(root)
+    assert items(root) == []
+    assert preview["comparison"]["distinct_pdfs"] == 1 and not preview["comparison"]["independent_comparison"]
+    first = run(root, collect=True)
+    saved = items(root)
+    assert first["collected_items"] == len(saved) == 14
+    assert first["saved_items_before_this_run"] == {"model_itemized": 0, "table_rows": 0}
+    assert run(root, collect=True)["saved_items_before_this_run"]["table_rows"] == 14
+    assert items(root) == saved
+    by_title = {item["title"]: item for item in saved}
+    trade = by_title[f"{oge278e.FILER} · OGE Form 278e Part 7 · row 1 · ISHARES SILVER SHARES"]
+    assert trade["kind"] == "event"
+    assert trade["original_text"] == "1 | ISHARES SILVER SHARES | purchase | 9/18/2025 | $250,001 - $500,000"
+    assert trade["data"]["amount"] == {"expression": "$250,001 - $500,000", "currency": "USD", "form": "range",
+                                       "low": 250001, "high": 500000}
+    assert trade["measurements"] == [] and trade["data"]["transaction_type"] == "purchase"
+    assert [ref["url"] for ref in trade["references"]] == [OFFICIAL, MIRROR]
+    locator = trade["references"][0]["locator"]
+    assert {key: locator[key] for key in ("type", "part", "row", "section", "pdf_page", "printed_page", "page_row")} == {
+        "type": "pdf_table_row", "part": 7, "row": "1", "section": "INVESTMENT ACCOUNT #1", "pdf_page": 8,
+        "printed_page": 8, "page_row": 2}
+    observed = adapt_item(trade)
+    assert observed.content_role == "table_observation" and observed.measurements == []
+    assert [(d.role, d.start) for d in observed.dates] == [("transaction", "2025-09-18")]
+    gift = adapt_item(by_title[f"{oge278e.FILER} · OGE Form 278e Part 9 · row 1. · Rolex"])
+    assert [(m.value, m.original_expression) for m in gift.measurements] == [("25000", "$25,000.00")]
+
+
+def test_reading_change_updates_the_row_in_place(tmp_path, monkeypatch):
+    root = catalog(tmp_path, (OFFICIAL, filing()))
+    run(root, collect=True)
+    before = {item["id"] for item in items(root)}
+    monkeypatch.setattr(oge278e, "TRANSACTION_TYPES", {"purchase", "sale", "exchange", "gift"})
+    run(root, collect=True)
+    assert {item["id"] for item in items(root)} == before
+
+
+def test_distinct_copies_must_agree_row_for_row(tmp_path):
+    root = catalog(tmp_path / "same", (OFFICIAL, filing()), (MIRROR, filing(title="republished")))
+    result = run(root, collect=True)
+    assert result["comparison"]["distinct_pdfs"] == 2 and result["comparison"]["independent_comparison"]
+    assert len(items(root)) == 14
+    altered = filing({(9, None): [["1.", "Rolex", "New York, New York", "Ten (10) US Open Tickets", "$52,000.00"]]})
+    root = catalog(tmp_path / "differs", (OFFICIAL, filing()), (MIRROR, altered))
+    with pytest.raises(ValueError, match="disagree"):
+        run(root, collect=True)
+    assert items(root) == []
+
+
+def test_missing_capture_is_reported(tmp_path):
+    with pytest.raises(ValueError, match="No saved capture"):
+        run(catalog(tmp_path))
