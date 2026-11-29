@@ -351,6 +351,11 @@ def test_schedule_starting_on_its_second_page_is_a_problem_whatever_precedes_it(
     # The form's own pages come before the schedule and cannot stand in for its missing first page.
     problems = oge278e.parse_filing(filing(schedule_page="Page 2 of 2"))["problems"]
     assert "PDF page 12: printed page 2 does not start a sequence" in problems
+    # Neither can another attachment's page, even one that holds no table.
+    with pymupdf.open(stream=filing(schedule_page="Page 2 of 2")) as doc:
+        doc.new_page(pno=11, width=792, height=612).insert_text((300, 30), "Exhibit A for Part 2", fontsize=5)
+        problems = oge278e.parse_filing(doc.tobytes())["problems"]
+    assert "PDF page 13: printed page 2 does not start a sequence" in problems
     problems = oge278e.parse_filing(filing(schedule_page="Page 0 of 1"))["problems"]
     assert any("printed page 0 does not start a sequence" in problem for problem in problems)
 
