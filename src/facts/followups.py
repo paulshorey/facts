@@ -100,9 +100,12 @@ class _Weights:
         for tokens in word_sets:
             for token in tokens:
                 self.count[token] += 1
+        self.default = math.log(self.total) + 0.1
+        self.weight = {t: math.log(self.total / n) + 0.1 for t, n in self.count.items()}
 
     def of(self, tokens):
-        return sum(math.log(self.total / self.count.get(t, 1)) + 0.1 for t in tokens)
+        weight, default = self.weight, self.default
+        return sum(weight.get(t, default) for t in tokens)
 
     def overlap(self, a, b):
         """Weight of the shared words as a share of the lighter query."""
@@ -141,9 +144,29 @@ def specificity(query):
 
 
 class _Index:
-    """Word → entries, for finding the stored word sets that overlap a query."""
-    def __init__(self):
-        self.postings, self.entries = defaultdict(list), []
+    """Word → entries, for finding every stored word set that could reach a threshold.
+
+    A match keeps at least ``threshold`` of the lighter side's weight, so it shares one
+    of that side's "key words": its heaviest words, taken until what is left weighs
+    less than the threshold allows to be missing. Looking up the query's key words
+    among all stored words, and all of its words among the stored key words, therefore
+    finds every match without walking the long lists of common words.
+    """
+    def __init__(self, weights, threshold, either=True):
+        self.weights, self.threshold, self.either = weights, threshold, either
+        self.postings, self.keyed, self.entries = defaultdict(list), defaultdict(list), []
+
+    def key_words(self, tokens):
+        weight, default = self.weights.weight, self.weights.default
+        ordered = sorted(((weight.get(t, default), t) for t in tokens), key=lambda x: (-x[0], x[1]))
+        spare = (1 - self.threshold) * sum(w for w, _ in ordered) + 1e-9
+        taken, held = [], 0.0
+        for w, token in ordered:
+            taken.append(token)
+            held += w
+            if held > spare:
+                break
+        return taken
 
     def add(self, key, tokens):
         if not tokens:
@@ -152,20 +175,28 @@ class _Index:
         self.entries.append((key, tokens))
         for token in tokens:
             self.postings[token].append(position)
+        if self.either:
+            for token in self.key_words(tokens):
+                self.keyed[token].append(position)
 
-    def best(self, tokens, threshold, measure):
-        """Best entry scoring at least ``threshold``; looks only at the rarest words' postings."""
-        seen, best = set(), (0.0, None)
-        rare = sorted((t for t in tokens if t in self.postings), key=lambda t: (len(self.postings[t]), t))
-        for token in rare[:max(2, len(tokens) - math.ceil(threshold * len(tokens)) + 1)]:
-            for position in self.postings[token]:
-                if position in seen:
-                    continue
-                seen.add(position)
-                key, other = self.entries[position]
-                score = measure(tokens, other)
-                if score >= threshold and score > best[0]:
-                    best = (score, key)
+    def best(self, tokens, measure):
+        """Best entry scoring at least the threshold; the earliest added wins a tie.
+
+        ``either=False`` is for measures relative to the query alone (a title that
+        contains it), where the stored side's key words are not needed.
+        """
+        positions = set()
+        for token in self.key_words(tokens):
+            positions.update(self.postings.get(token, ()))
+        if self.either:
+            for token in tokens:
+                positions.update(self.keyed.get(token, ()))
+        best = (0.0, None)
+        for position in sorted(positions):
+            key, other = self.entries[position]
+            score = measure(tokens, other)
+            if score >= self.threshold and score > best[0]:
+                best = (score, key)
         return best
 
 
@@ -185,11 +216,11 @@ def rank(db, topic):
     # Near-duplicate clusters. Each query joins the earliest cluster whose first query
     # it mostly repeats, or starts one: comparing with that anchor only keeps a chain
     # of pairwise-similar queries from merging unrelated leads.
-    exact, anchors, members = {}, _Index(), defaultdict(list)
+    exact, anchors, members = {}, _Index(weights, DUPLICATE_OVERLAP), defaultdict(list)
     for i, row in enumerate(rows):
         key = row["words"] or frozenset([row["query"].casefold()])
         if key not in exact:
-            _, anchor = anchors.best(row["words"], DUPLICATE_OVERLAP, weights.near_duplicate) if len(row["words"]) >= 3 else (0, None)
+            _, anchor = anchors.best(row["words"], weights.near_duplicate) if len(row["words"]) >= 3 else (0, None)
             exact[key] = i if anchor is None else anchor
             if anchor is None and len(row["words"]) >= 3:
                 anchors.add(i, row["words"])
@@ -198,11 +229,13 @@ def rank(db, topic):
     row = db.execute("SELECT payload FROM topics WHERE id=?", (topic,)).fetchone()
     definition = json.loads(row[0]) if row else {}
     vocabulary = words(f"{definition.get('title', '')} {definition.get('request', '')}")
-    searched = _Index()
-    for sid, family, query in db.execute("SELECT s.id, s.family, q.value FROM searches s, json_each(s.payload,'$.search_queries') q WHERE s.topic=?", (topic,)):
-        searched.add((sid, family, query), words(query))
-    cataloged = _Index()
-    for sid, title in db.execute("SELECT s.id, s.title FROM sources s JOIN topic_sources t ON t.source=s.id WHERE t.topic=? AND s.title!='' GROUP BY s.id", (topic,)):
+    # Ordered, so equal matches always cite the same search or source.
+    searched = _Index(weights, SEARCHED_OVERLAP)
+    for sid, family, query in db.execute("SELECT s.id, s.family, q.value FROM searches s, json_each(s.payload,'$.search_queries') q WHERE s.topic=? ORDER BY s.id, q.key", (topic,)):
+        if isinstance(query, str):
+            searched.add((sid, family, query), words(query))
+    cataloged = _Index(weights, CATALOGED_OVERLAP, either=False)
+    for sid, title in db.execute("SELECT s.id, s.title FROM sources s JOIN topic_sources t ON t.source=s.id WHERE t.topic=? AND s.title!='' GROUP BY s.id ORDER BY s.id", (topic,)):
         cataloged.add(sid, words(title))
 
     clusters = []
@@ -213,7 +246,7 @@ def rank(db, topic):
         disposition, evidence = "candidate", {}
         for i in indexes:
             query, tokens = rows[i]["query"], rows[i]["words"]
-            score, hit = searched.best(tokens, SEARCHED_OVERLAP, weights.same_search)
+            score, hit = searched.best(tokens, weights.same_search)
             if hit:
                 disposition, evidence = "already_searched", {"search_id": hit[0], "family": hit[1], "search_query": hit[2], "overlap": round(score, 2), "followup": query}
                 break
@@ -223,13 +256,18 @@ def rank(db, topic):
             # only when even that query points back into its chunk.
             if context:
                 disposition, evidence = "needs_source_context", {"matched": context.group().strip()}
+        if disposition == "candidate" and not rows[lead]["words"]:
+            # Only request phrasing ("Find more details", an empty string): nothing to
+            # search for beyond the topic, and no words a saved search could match, so
+            # as a candidate it would be promoted again on every run.
+            disposition, evidence = "restates_topic", {"topic_word_share": 1.0, "subject_words": 0}
         if disposition == "candidate" and vocabulary:
             subject = {w for w in rows[lead]["words"] if not PERIOD_WORD.fullmatch(w)}
             share = len(subject & vocabulary) / len(subject) if subject else 0.0
             if share >= RESTATES_TOPIC:
                 disposition, evidence = "restates_topic", {"topic_word_share": round(share, 2)}
         if disposition == "candidate":
-            score, hit = cataloged.best(rows[lead]["words"], CATALOGED_OVERLAP, weights.contained)
+            score, hit = cataloged.best(rows[lead]["words"], weights.contained)
             if hit:
                 disposition, evidence = "cataloged_source", {"source_id": hit, "overlap": round(score, 2)}
         # Independent suggestions outweigh wording: two sources → +2, four → +4.

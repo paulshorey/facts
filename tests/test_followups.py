@@ -137,3 +137,37 @@ def test_preview_reads_a_catalog_without_identity_or_ranking_tables(tmp_path):
     db.commit(); db.close()
     report = discovery.preview_followups(tmp_path, "topic", 5)
     assert report["rows_by_disposition"] == {"candidate": 1} and report["next"][0]["sources"] == 1
+
+
+def test_queries_without_distinguishing_words_are_never_promoted(tmp_path):
+    # No saved search can match them by words, so as candidates they would be taken again on every run.
+    store = catalog(tmp_path, [("Find more details", "a"), ("", "b"), ("???", "c"), ("NIH grants database FY 2027", "d")])
+    assert [c["query"] for c in discovery.expand_followups(store, "topic", 10)] == ["NIH grants database FY 2027"]
+    assert discovery.expand_followups(store, "topic", 10) == []
+    stored = dict(store.db.execute("SELECT query,disposition FROM followup_rankings"))
+    assert [stored[q] for q in ("Find more details", "", "???")] == ["restates_topic"] * 3
+    assert store.db.execute("SELECT count(*) FROM searches").fetchone()[0] == 1
+
+
+def test_a_saved_search_is_found_whatever_else_has_been_searched(tmp_path):
+    # The saved query's words are the follow-up's commonest ones; unrelated searches hold its rarest.
+    queue = [("rural hospital closure Mississippi Medicaid", "a")] + [(f"rural hospital closure county{i} audit", f"s{i}") for i in range(6)]
+    saved = ["rural hospital closure", "rural hospital closure statistics", "Mississippi river flooding damage", "Medicaid enrollment unwinding figures"]
+    found = dispositions(followups.rank(catalog(tmp_path, queue, searches=saved).db, "topic"))
+    assert found[queue[0][0]] == "already_searched"
+
+
+def test_lookup_does_not_compare_queries_that_share_only_common_words():
+    sets = [frozenset((f"agency{i:05d}", "budget", "dataset")) for i in range(3000)]
+    weights = followups._Weights(sets)
+    index, compared = followups._Index(weights, followups.DUPLICATE_OVERLAP), 0
+
+    def measure(a, b):
+        nonlocal compared
+        compared += 1
+        return weights.near_duplicate(a, b)
+    for position, tokens in enumerate(sets):
+        assert index.best(tokens, measure) == (0.0, None)
+        index.add(position, tokens)
+    assert compared == 0
+    assert index.best(frozenset(("agency00007", "budget", "dataset", "table")), measure)[1] == 7
