@@ -565,8 +565,7 @@ still in progress appear as belonging to no manifest. `--apply` takes the collec
 and bundle writer locks, recomputes the plan, deletes manifests before objects and
 saves the result under `storage/handoffs/prunes/`. Run it only while collection,
 export and backup are idle. `storage/backups/` is reported but never deleted, and
-the S3 replica is not examined: a pruned snapshot that was delivered remains in the
-bucket, but receipts keep delivered snapshots locally by default. With an external
+the S3 replica is neither examined nor changed. With an external
 `--bundle`, PostgreSQL receipts are read from `--root`; pin snapshots that another
 root's imports depend on.
 
