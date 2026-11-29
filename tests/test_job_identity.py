@@ -221,3 +221,38 @@ def test_equivalent_legacy_roots_prefer_completed_work_over_split_children(tmp_p
     store.db.commit()
     core.adopt_extractions(store)
     assert all(row["chunk"] != parent["chunk"] for row in dispatch_rows(store, "topic", 10, True))
+
+
+def equivalent_roots(store, copy_state="queued", attempts=0):
+    parent = store.db.execute("SELECT * FROM extraction_jobs ORDER BY chunk LIMIT 1").fetchone()
+    store.db.execute("""INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version,state,attempts)
+        VALUES ('other-copy','topic',?,?,?,?,?,?)""",
+        (parent["capture"], parent["chunk"], parent["text_artifact"], parent["prompt_version"], copy_state, attempts))
+    other = store.db.execute("SELECT * FROM extraction_jobs WHERE id='other-copy'").fetchone()
+    core.adopt_extractions(store)
+    return parent, other
+
+
+@pytest.mark.parametrize("attempts, retry, selected", [(1, False, []), (1, True, ["other-copy"]), (2, True, [])])
+def test_legacy_alias_respects_paid_attempts_and_retry(tmp_path, attempts, retry, selected):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parent, _ = equivalent_roots(store, "failed", attempts)
+    assert [row["id"] for row in dispatch_rows(store, "topic", 100, retry)
+            if row["chunk"] == parent["chunk"]] == selected
+
+
+def test_equivalent_split_roots_share_child_progress(tmp_path):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    parent, other = equivalent_roots(store)
+    children = core.split_job(store, parent)
+    equivalents = core.split_job(store, other)
+    store.db.execute("UPDATE extraction_jobs SET state='split' WHERE id IN (?,?)", (parent["id"], other["id"]))
+    store.db.execute("UPDATE extraction_jobs SET state='running',attempts=1 WHERE id=?", (equivalents[0]["job_id"],))
+    store.db.execute("UPDATE extraction_jobs SET state='succeeded',attempts=1 WHERE id=?", (children[1]["job_id"],))
+    store.db.commit()
+    selected = [row["id"] for row in dispatch_rows(store, "topic", 100, True) if row["chunk"] == parent["chunk"]]
+    assert len(selected) == len(children) - 2
+    assert all((a["job_id"] in selected) + (b["job_id"] in selected) == int(i >= 2)
+               for i, (a, b) in enumerate(zip(children, equivalents, strict=True)))

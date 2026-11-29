@@ -1,4 +1,5 @@
 """Bounded paid extraction. Reservations survive interruption; retries are explicit."""
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from decimal import Decimal
 import json
@@ -32,33 +33,52 @@ def dispatch_rows(store, topic, limit, retry_failed):
     if payload is None:
         return []
     digest, _ = core.context_identity(json.loads(payload[0]))
-    current = set()
-    # Multiple historical root IDs can adopt the same identity. Prefer an already
-    # handled/reserved root, then the oldest row, so a second copy cannot be billed.
-    seen = set()
+    # A legacy catalog can have several IDs for the same paid work. Reconcile
+    # their state at every split depth before choosing a dispatchable copy.
+    groups = defaultdict(list)
     for job, capture, chunk, text in db.execute("""
             SELECT i.job,i.capture,i.chunk,i.text_artifact
             FROM extraction_identities i JOIN extraction_jobs j ON j.id=i.job
             WHERE i.topic=? AND i.context_digest=? AND i.prompt_version=? AND i.model=?
-            ORDER BY CASE WHEN j.state IN ('succeeded','recovered','running') THEN 0
-                          WHEN j.state='deferred' THEN 1 WHEN j.state='split' THEN 2 ELSE 3 END, j.rowid""", (topic, digest, core.PROMPT_VERSION, core.MODEL)):
-        key = (capture, chunk, text)
-        if key not in seen:
-            seen.add(key)
-            current.add(job)
+            ORDER BY j.rowid""", (topic, digest, core.PROMPT_VERSION, core.MODEL)):
+        groups[capture, chunk, text].append(job)
 
-    children = {}
+    jobs = {row["id"]: row for row in db.execute("""
+        SELECT id,state,attempts,text_artifact FROM extraction_jobs WHERE topic=?""", (topic,))}
+    splits = defaultdict(dict)
     for parent, metadata in db.execute("""
             SELECT a.target,a.metadata FROM attempts a JOIN extraction_jobs j ON j.id=a.target
             WHERE j.topic=? AND j.state='split' AND a.stage='split_extraction' AND a.outcome='succeeded'""",
             (topic,)):
-        children.setdefault(parent, set()).update(c["job_id"] for c in json.loads(metadata)["children"])
-    pending = list(current)
+        for child in json.loads(metadata)["children"]:
+            job = jobs[child["job_id"]]
+            splits[parent][child["start"], child["end"], job["text_artifact"]] = job["id"]
+
+    pending = list(groups.values())
+    current = set()
+    visited = set()
     while pending:
-        for child in children.get(pending.pop(), ()):
-            if child not in current:
-                current.add(child)
-                pending.append(child)
+        group = pending.pop()
+        if visited.intersection(group):
+            continue
+        visited.update(group)
+        copies = [jobs[job] for job in group]
+        states = {row["state"] for row in copies}
+        if states & {"succeeded", "recovered", "running", "deferred"}:
+            continue
+        if "split" in states:
+            plans = [splits[row["id"]] for row in copies if row["state"] == "split"]
+            # Split ranges are deterministic for the same input. Divergent
+            # historical plans need reconciliation before overlapping work is billed.
+            if all(plan.keys() == plans[0].keys() for plan in plans):
+                pending.extend([[plan[part] for plan in plans] for part in plans[0]])
+            continue
+        if sum(row["attempts"] for row in copies) >= 2:
+            continue
+        # A queued alias cannot bypass explicit retry of a failed response.
+        state = "failed" if "failed" in states else "queued"
+        if state in states:
+            current.add(next(row["id"] for row in copies if row["state"] == state))
 
     states = "('queued','failed')" if retry_failed else "('queued')"
     candidates = db.execute(f"""SELECT j.*,t.payload topic_payload,c.source FROM extraction_jobs j
@@ -73,8 +93,9 @@ def dispatch_rows(store, topic, limit, retry_failed):
                 if len(selected) < limit:
                     selected.append(row)
             elif row["id"] not in recorded:
+                reason = "equivalent_job_history" if row["id"] in visited else "no_dispatchable_root"
                 store.attempt("dispatch_identity", row["id"], "skipped", metadata={
-                    "reason": "no_current_root_identity", "context_digest": digest,
+                    "reason": reason, "context_digest": digest,
                     "model": core.MODEL, "prompt_version": core.PROMPT_VERSION})
     return selected
 

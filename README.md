@@ -184,7 +184,9 @@ that topic before replacing the saved payload.
 
 Every normalize run, including `--existing-only` and `--retry-failed`, selects
 jobs whose root matches the current topic context, model and prompt version.
-Split children inherit eligibility through their parent's recorded split. An
+Split children inherit eligibility through their parent's recorded split. Equivalent
+legacy roots and their matching split parts share the two-attempt limit. A failed
+copy requires an explicit retry, and a running or completed copy covers that work. An
 older queued or failed row retains its ID, state, and evidence. Its first
 exclusion is recorded in a `dispatch_identity` attempt. Reverting the context
 allows eligible work for that identity to resume. The job limit counts eligible
@@ -568,7 +570,9 @@ but not for multipart completion, and neither provider documents a single-reques
 size limit. A November 28, 2026 test under a scratch prefix observed the bucket
 refuse a conditional multipart completion over an existing key with 412 and keep
 the original bytes, and reject a part whose MD5 did not match. That is observed
-behavior, not a provider guarantee. Ctrl-C signals delivery workers before waiting for them. Workers finish the
+behavior, not a provider guarantee.
+
+Ctrl-C or a delivery error signals the other workers to stop. They finish the
 in-flight network request and abort their own incomplete multipart uploads at the
 next part boundary. A completed upload can be verified and reused on the next
 delivery. Successful delivery still requires a verified manifest and receipt.
@@ -581,8 +585,12 @@ Set `key` and `upload_id` below from a single start record. The check matches
 both values and touches only that upload.
 
 ```python
+from dotenv import load_dotenv
 from facts.artifact_store import S3Store
 
+load_dotenv(".env.facts-dev", override=True)
+key = "<multipart_key from the start record>"
+upload_id = "<upload_id from the same record>"
 store = S3Store()
 target = {"Bucket": store.bucket, "Key": store.key(key)}
 

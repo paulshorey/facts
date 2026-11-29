@@ -185,7 +185,8 @@ class S3Store:
         try:
             # A hard kill cannot run cleanup. Identify this exact upload even if
             # another process is uploading the same content-addressed object.
-            print(json.dumps({"multipart_key": key, "upload_id": upload}), file=sys.stderr, flush=True)
+            sys.stderr.write(json.dumps({"multipart_key": key, "upload_id": upload}) + "\n")
+            sys.stderr.flush()
             parts = []
             while chunk := body.read(part_size):
                 check_delivery_stop()
@@ -202,7 +203,7 @@ class S3Store:
             # Leave no billed, invisible parts behind; the original failure is what matters.
             try: self.client.abort_multipart_upload(**target, UploadId=upload)
             except Exception:
-                print(f'Could not abort the multipart upload for {key}; list and abort its unfinished parts',
+                print(f'Could not abort the multipart upload for {key}. Check upload ID {json.dumps(upload)}.',
                       file=sys.stderr, flush=True)
             raise
 
