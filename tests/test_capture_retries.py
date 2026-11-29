@@ -33,7 +33,7 @@ def script(monkeypatch, outcomes):
     """Replace retrieve with per-URL scripted outcomes, paced like one hop; the last outcome repeats."""
     calls = []
     def fake(url, pace=None):
-        with pace(httpx.URL(url).host) if pace else contextlib.nullcontext() as report:
+        with pace(core.host_key(url)) if pace else contextlib.nullcontext() as report:
             calls.append(url)
             queue = outcomes[url]
             outcome = queue.pop(0) if len(queue) > 1 else queue[0]
@@ -370,8 +370,10 @@ def test_cooldown_for_an_internationalized_host_uses_one_spelling(tmp_path, monk
     pacer = Clock().pacer(delay=0)
     capture_sources(store, workers=1, pacer=pacer)
     assert calls == [puny] and reasons(store)["skipped"] == {"host_cooling_down": 2}
-    with pytest.raises(HostLimited), pacer(httpx.URL(plain).host):
+    with pytest.raises(HostLimited), pacer(core.host_key(plain)):
         pass
+    assert core.host_key("https://Example.COM./a") == "example.com"
+    assert core.host_key("http://[2606:4700:0:0:0:0:0:1111]/b") == core.host_key("http://[2606:4700::1111]/a") == "2606:4700::1111"
 
 
 def test_malformed_error_body_stays_a_transient_failure(tmp_path, monkeypatch):
@@ -381,3 +383,14 @@ def test_malformed_error_body_stays_a_transient_failure(tmp_path, monkeypatch):
     capture_sources(store, pacer=Clock().pacer(delay=0))
     assert calls == [url] * 3 and attempts(store)[0][1]["retryable"] is True
     assert reasons(store)["reasons"] == {"retry_error": 1}
+
+
+def test_complete_response_is_saved_when_later_tries_fail(tmp_path, monkeypatch):
+    url = "https://flaky.example/a"
+    store, (sid,) = catalog(tmp_path, url)
+    calls = script(monkeypatch, {url: [503, httpx.ReadTimeout("timed out")]})
+    capture_sources(store, pacer=Clock().pacer(delay=0))
+    assert calls == [url] * 3
+    assert [(r["source"], r["status"]) for r in store.db.execute("SELECT source,status FROM captures")] == [(sid, 503)]
+    assert [(data["status"], data["tries"]) for _, data in attempts(store)] == [(503, 3)]
+    assert reasons(store)["reasons"] == {"retry_server_error": 1}

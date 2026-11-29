@@ -276,7 +276,7 @@ def retrieve(url, pace=None):
             # Supported HTTPX extension keeps certificate verification bound to
             # the source host while the socket connects only to its validated IP.
             with contextlib.ExitStack() as hop:
-                report = hop.enter_context(pace(original.host)) if pace else None
+                report = hop.enter_context(pace(host_key(url))) if pace else None
                 response = hop.enter_context(client.stream("GET", target, headers={"Host": original.netloc.decode("ascii")},
                                                            extensions={"sni_hostname": original.host}))
                 if report:  # The host's cooldown is published before its slot is released.
@@ -323,12 +323,17 @@ CAPTURE_MAX_COOLDOWN = 86400.0  # longest Retry-After honored, so one response c
 
 
 def host_key(url):
-    """The host as `retrieve` names it to the pacer (lower case, internationalized names decoded),
-    so pacing, cooldowns saved for later runs and planning agree on one spelling."""
+    """One spelling per host (lower case, internationalized names decoded, no trailing dot, compressed
+    IP literals), shared by pacing, cooldowns saved for later runs and planning."""
     try:
-        return httpx.URL(url).host
+        host = httpx.URL(url).host
     except Exception:
-        return urlsplit(url).hostname
+        host = urlsplit(url).hostname or ""
+    host = host.rstrip(".")
+    try:
+        return ipaddress.ip_address(host).compressed
+    except ValueError:
+        return host
 
 
 def transient_status(status):
@@ -388,7 +393,7 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
         return pacer(host)
     if hops[0] in pacer.limited:
         raise HostLimited(hops[0])
-    last = None
+    last = response = None  # `response` is the latest complete answer, kept even if a later try fails.
     for used in range(1, tries + 1):
         try:
             last = retrieve(url, pace=pace)
@@ -404,6 +409,7 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
         else:
             if not transient_status(last[3]):
                 return (*last, used)
+            response = last
             where = host_key(last[2]["url"])
             wait = retry_after(last[2].get("retry_after"), None)
         # Once a host has exhausted one source's tries, its other sources get a single request each.
@@ -416,8 +422,8 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
         pacer.defer(where, min(CAPTURE_MAX_WAIT, 2.0 ** used) if wait is None else wait)
         if stop:
             break
-    if isinstance(last, tuple):
-        return (*last, used)
+    if response is not None:
+        return (*response, used)
     raise CaptureFailure(last, used, True) from last
 
 
