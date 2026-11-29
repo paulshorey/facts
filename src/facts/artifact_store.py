@@ -5,7 +5,6 @@ import base64
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
-import re
 import sys
 import tempfile
 import threading
@@ -18,6 +17,9 @@ from .errors import FactsError, FactsRuntimeError, ProjectError
 MULTIPART_THRESHOLD = 256 * 1024 * 1024
 MULTIPART_PART_SIZE = 64 * 1024 * 1024
 MULTIPART_MAX_PARTS = 10_000
+KNOWN_CODES = frozenset('''AccessDenied BadDigest ConditionalRequestConflict EntityTooLarge EntityTooSmall InternalError
+    InvalidAccessKeyId InvalidDigest InvalidPart InvalidPartOrder NoSuchBucket NoSuchUpload NotImplemented PreconditionFailed
+    RequestTimeout RequestTimeTooSkewed ServiceUnavailable SignatureDoesNotMatch SlowDown'''.split())
 # Each multipart upload holds one part in memory, whatever the delivery worker count.
 _multipart_slots = threading.BoundedSemaphore(2)
 
@@ -154,8 +156,8 @@ class S3Store:
             if (condition and error.operation_name in {'PutObject', 'CompleteMultipartUpload'}
                     and (status == 412 or code in {'PreconditionFailed', '412'})):
                 return False
-            # The provider writes the code: show it only when it is a plain identifier, never its message.
-            if not re.fullmatch(r'[A-Za-z0-9]{1,48}', code): code = 'unrecognized code'
+            # The provider writes the code: show it only when it is one of the known names, never its message.
+            if code not in KNOWN_CODES: code = 'unrecognized code'
             raise FactsRuntimeError(f'Artifact upload failed ({code}): {key}') from None
 
     def _multipart(self, key, body, size, condition):

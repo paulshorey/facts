@@ -241,7 +241,7 @@ def test_s3_multipart_conflict_and_failure_abort_their_parts(tmp_path,small_part
         assert 'secret detail' not in str(failure.value)
         # The provider also writes the code, and only the conditional requests can mean the key exists.
         stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
-        stub.add_client_error('upload_part','https://user:hunter2@host',http_status_code=412)
+        stub.add_client_error('upload_part','hunter2',http_status_code=412)
         stub.add_client_error('abort_multipart_upload','AccessDenied',http_status_code=403)
         with pytest.raises(ProjectError,match=r'Artifact upload failed \(unrecognized code\): object') as failure:
             store.put_file('object',source)

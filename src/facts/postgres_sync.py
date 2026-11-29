@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from .core import ROOT, dumps, now, ident
-from .errors import FactsError, FactsRuntimeError, failure_message
+from .errors import FactsError, failure_message
 from .runtime import writer_lock
 
 from .postgres_schema import MIRROR_SCHEMA as SCHEMA, migrate
@@ -185,7 +185,8 @@ def main():
     try:
         with writer_lock(args.root) if args.apply else contextlib.nullcontext():
             return _run_import(args)
-    except FactsRuntimeError as error:
+    except Exception as error:
+        # _run_import reports its own failures; this covers taking and releasing the writer lock.
         raise SystemExit(failure_message('PostgreSQL sync', error, args.root, 'postgres-sync')) from None
 
 

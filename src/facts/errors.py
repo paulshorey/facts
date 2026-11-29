@@ -31,7 +31,7 @@ def save_traceback(root, label, error):
         storage = Path(root) / 'storage'
         folder = storage / 'diagnostics'
         # A redirected folder could place the traceback where a backup would collect it.
-        if not storage.is_dir() or folder.is_symlink():
+        if storage.is_symlink() or not storage.is_dir() or folder.is_symlink():
             return None
         folder.mkdir(exist_ok=True, mode=0o700)
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
