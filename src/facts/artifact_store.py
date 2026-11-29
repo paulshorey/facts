@@ -5,7 +5,10 @@ import base64
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import re
+import sys
 import tempfile
+import threading
 from urllib.parse import urlsplit
 
 from .errors import FactsError, FactsRuntimeError, ProjectError
@@ -15,6 +18,8 @@ from .errors import FactsError, FactsRuntimeError, ProjectError
 MULTIPART_THRESHOLD = 256 * 1024 * 1024
 MULTIPART_PART_SIZE = 64 * 1024 * 1024
 MULTIPART_MAX_PARTS = 10_000
+# Each multipart upload holds one part in memory, whatever the delivery worker count.
+_multipart_slots = threading.BoundedSemaphore(2)
 
 
 class MissingObject(ProjectError, FileNotFoundError):
@@ -140,13 +145,17 @@ class S3Store:
                 if size <= MULTIPART_THRESHOLD:
                     self.client.put_object(Bucket=self.bucket, Key=self.key(key), Body=body, **condition)
                 else:
-                    self._multipart(key, body, size, condition)
+                    with _multipart_slots: self._multipart(key, body, size, condition)
             return True
         except ClientError as error:
             code = str(error.response.get('Error', {}).get('Code'))
-            if condition and code in {'PreconditionFailed', '412'}:
+            status = error.response.get('ResponseMetadata', {}).get('HTTPStatusCode')
+            # Only the requests that carry the condition can report that the key exists.
+            if (condition and error.operation_name in {'PutObject', 'CompleteMultipartUpload'}
+                    and (status == 412 or code in {'PreconditionFailed', '412'})):
                 return False
-            # Provider error codes are short identifiers; the driver message is withheld.
+            # The provider writes the code: show it only when it is a plain identifier, never its message.
+            if not re.fullmatch(r'[A-Za-z0-9]{1,48}', code): code = 'unrecognized code'
             raise FactsRuntimeError(f'Artifact upload failed ({code}): {key}') from None
 
     def _multipart(self, key, body, size, condition):
@@ -168,7 +177,9 @@ class S3Store:
         except BaseException:
             # Leave no billed, invisible parts behind; the original failure is what matters.
             try: self.client.abort_multipart_upload(**target, UploadId=upload)
-            except Exception: pass
+            except Exception:
+                print(f'Could not abort the multipart upload for {key}; list and abort its unfinished parts',
+                      file=sys.stderr, flush=True)
             raise
 
     def keys(self, prefix):

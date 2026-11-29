@@ -465,8 +465,9 @@ Larger files, such as the multi-gigabyte catalog, use a multipart upload in
 sequential 64 MiB parts, each sent with its MD5; the part size grows only when a
 file would need more than 10,000 parts. The condition is then sent on
 `CompleteMultipartUpload`, so it is evaluated when the object is assembled, not
-when the upload starts. A refused or failed upload aborts its parts, and the
-read-back hash applies to both paths. The manifest is delivered last, and the local receipt
+when the upload starts. A refused or failed upload aborts its parts (a failed
+abort is reported on stderr), at most two multipart uploads run at once whatever
+the worker count, and the read-back hash applies to both paths. The manifest is delivered last, and the local receipt
 appears under `storage/handoffs/receipts/<snapshot>/<destination-hash>.json` only
 after all objects and the remote manifest verify. Interrupted work can resume with
 the same snapshot; incomplete retrieval has no completed `latest.json`. Restore

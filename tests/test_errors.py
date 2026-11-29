@@ -68,6 +68,33 @@ def test_postgres_sync_cli_shows_project_messages_and_redacts_driver_errors(save
     assert SECRET in saved_trace.read_text() and stat.S_IMODE(saved_trace.stat().st_mode) == 0o600
 
 
+def test_redirected_diagnostics_are_refused_and_only_storage_diagnostics_is_skipped(saved, tmp_path):
+    root, bundle, _ = saved
+    (root/'storage/raw').mkdir(); (root/'storage/diagnostics').symlink_to(root/'storage/raw')
+    assert 'No traceback file could be written' in failure_message('Handoff', OSError(SECRET), root, 'handoff-verify')
+    assert not list((root/'storage/raw').iterdir())
+    (root/'storage/diagnostics').unlink()
+    (root/'exports/diagnostics').mkdir(parents=True); (root/'exports/diagnostics/report.txt').write_text('evidence')
+    manifest = handoff.load_manifest(bundle, handoff.backup(root, bundle)['snapshot'])
+    assert 'exports/diagnostics/report.txt' in {f['path'] for f in manifest['files']}
+
+
+def test_postgres_migration_cli_uses_the_same_boundary(saved, monkeypatch):
+    import psycopg
+    root, _, _ = saved
+    monkeypatch.setenv('FACTS_DATABASE_URL', SECRET)
+    monkeypatch.setattr('sys.argv', ['postgres_sync', '--migration-status', '--root', str(root)])
+    def refused(*args, **kwargs): raise psycopg.OperationalError('connection to ' + SECRET + ' failed')
+    monkeypatch.setattr(psycopg, 'connect', refused)
+    with pytest.raises(SystemExit) as failure: postgres_sync.main()
+    assert 'PostgreSQL migration failed: OperationalError' in str(failure.value) and 'hunter2' not in str(failure.value)
+    [saved_trace] = (root/'storage/diagnostics').iterdir()
+    assert SECRET in saved_trace.read_text()
+    def changed(*args, **kwargs): raise FactsError('Applied migration 1 (base) differs from this code')
+    monkeypatch.setattr(psycopg, 'connect', changed)
+    with pytest.raises(SystemExit, match='PostgreSQL migration failed: Applied migration 1'): postgres_sync.main()
+
+
 def test_project_errors_keep_their_builtin_bases():
     with pytest.raises(ValueError): raise FactsError('x')
     assert issubclass(FactsError, ProjectError)

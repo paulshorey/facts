@@ -221,7 +221,7 @@ def test_s3_large_objects_use_conditional_multipart_and_read_back(tmp_path,small
         stub.assert_no_pending_responses()
 
 
-def test_s3_multipart_conflict_and_failure_abort_their_parts(tmp_path,small_parts):
+def test_s3_multipart_conflict_and_failure_abort_their_parts(tmp_path,small_parts,capsys):
     from facts.errors import ProjectError
     store=small_parts;source=tmp_path/'source';source.write_bytes(b'evidence')
     target={'Bucket':'evidence','Key':'facts-v1/object'};upload={**target,'UploadId':'upload'}
@@ -239,6 +239,19 @@ def test_s3_multipart_conflict_and_failure_abort_their_parts(tmp_path,small_part
         with pytest.raises(ProjectError,match=r'Artifact upload failed \(SlowDown\): object') as failure:
             store.put_file('object',source)
         assert 'secret detail' not in str(failure.value)
+        # The provider also writes the code, and only the conditional requests can mean the key exists.
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        stub.add_client_error('upload_part','https://user:hunter2@host',http_status_code=412)
+        stub.add_client_error('abort_multipart_upload','AccessDenied',http_status_code=403)
+        with pytest.raises(ProjectError,match=r'Artifact upload failed \(unrecognized code\): object') as failure:
+            store.put_file('object',source)
+        assert 'hunter2' not in str(failure.value) and 'Could not abort the multipart upload for object' in capsys.readouterr().err
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        stub.add_response('upload_part',{'ETag':'"a"'},{**upload,'PartNumber':1,**part(b'evide')})
+        stub.add_response('upload_part',{'ETag':'"b"'},{**upload,'PartNumber':2,**part(b'nce')})
+        stub.add_client_error('complete_multipart_upload','',http_status_code=412)
+        stub.add_response('abort_multipart_upload',{},upload)
+        assert store.put_file('object',source) is False
         # Explicit repair replaces without a condition, also in parts.
         stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
         stub.add_response('upload_part',{'ETag':'"a"'},{**upload,'PartNumber':1,**part(b'evide')})

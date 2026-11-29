@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from .core import ROOT, dumps, now, ident
-from .errors import FactsError, failure_message
+from .errors import FactsError, FactsRuntimeError, failure_message
 from .runtime import writer_lock
 
 from .postgres_schema import MIRROR_SCHEMA as SCHEMA, migrate
@@ -177,16 +177,19 @@ def main():
     if args.migrate or args.migration_status:
         if args.apply:
             p.error('--migrate/--migration-status cannot be combined with --apply')
-        return _run_migrations(apply=args.migrate)
+        return _run_migrations(args.migrate, args.root)
     if args.apply and not (args.snapshot and args.bundle and args.artifact_receipt):
         p.error('--apply requires --snapshot, --bundle and the configured S3 --artifact-receipt')
     # Keep the snapshot check, mirror commit and local receipt under one root owner.
     # Read-only inspection must not create a writer lock or any storage directories.
-    with writer_lock(args.root) if args.apply else contextlib.nullcontext():
-        return _run_import(args)
+    try:
+        with writer_lock(args.root) if args.apply else contextlib.nullcontext():
+            return _run_import(args)
+    except FactsRuntimeError as error:
+        raise SystemExit(failure_message('PostgreSQL sync', error, args.root, 'postgres-sync')) from None
 
 
-def _run_migrations(apply):
+def _run_migrations(apply, root=ROOT):
     from .postgres_schema import compatible, status
     url=os.environ.get('FACTS_DATABASE_URL')
     if not url:raise SystemExit('Set FACTS_DATABASE_URL in the environment; do not pass credentials as command arguments.')
@@ -202,10 +205,8 @@ def _run_migrations(apply):
             rows=status(conn)
             print(json.dumps({'applied_now':applied,'compatible':compatible(rows),
                               'pending':[r['version'] for r in rows if not r['applied']],'migrations':rows}))
-    except ValueError:
-        raise
     except Exception as error:
-        raise SystemExit(f'PostgreSQL migration failed: {type(error).__name__}; inspect private diagnostics without printing connection credentials.')
+        raise SystemExit(failure_message('PostgreSQL migration', error, root, 'postgres-migrate')) from None
 
 
 def _run_import(args):
