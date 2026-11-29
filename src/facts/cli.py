@@ -6,7 +6,7 @@ from .core import Store, search, source_checks, observed_item, capture_sources, 
 
 def main():
     parser = argparse.ArgumentParser(description="Source-preserving itemized research collector")
-    parser.add_argument("command", choices=["init", "search", "capture", "fallback", "normalize", "repair-truncated", "export", "status", "import", "items", "sources", "organize", "series", "triage"])
+    parser.add_argument("command", choices=["init", "search", "capture", "fallback", "adopt-extractions", "normalize", "repair-truncated", "export", "status", "import", "items", "sources", "organize", "series", "triage"])
     parser.add_argument("--topic", default="all")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--workers", type=int, default=0)
@@ -100,8 +100,14 @@ def reader_command(args):
     from .core import ROOT
     try:
         reader = triage.CatalogReader(ROOT)
-    except sqlite3.OperationalError:
-        raise SystemExit("No catalog under storage/; run `facts init` first") from None
+    except sqlite3.OperationalError as error:
+        try:
+            (ROOT / "storage/catalog.sqlite").lstat()
+        except FileNotFoundError:
+            raise SystemExit("No catalog under storage/; run `facts init` first") from None
+        except OSError:
+            pass
+        raise SystemExit(f"Cannot open storage/catalog.sqlite for reading: {error}") from None
     with closing(reader.db):
         if args.command == 'capture':
             from .core import capture_plan, plan_summary
@@ -149,6 +155,10 @@ def triage_write(args):
 @exclusive_writer
 def collector_command(args):
     store = Store()
+    if args.command == "adopt-extractions":
+        from .core import adopt_extractions
+        print(json.dumps({"adopted": adopt_extractions(store, args.topic)}))
+        return
     store.load_topics()
     if args.command == "search": search(store, args.topic, args.limit, args.workers or 4)
     elif args.command == "capture": capture_sources(store, args.topic, args.limit or 200, args.workers or 6)

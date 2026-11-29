@@ -25,6 +25,60 @@ def reservation(body, input_rate, output_rate):
     return Decimal(3) * (prompt_bound*input_rate + (body['max_tokens']+4096)*output_rate) / 1000000
 
 
+def dispatch_rows(store, topic, limit, retry_failed):
+    """Resolve split descendants to their root identity before applying the paid job limit."""
+    db = store.db
+    payload = db.execute("SELECT payload FROM topics WHERE id=?", (topic,)).fetchone()
+    if payload is None:
+        return []
+    digest, _ = core.context_identity(json.loads(payload[0]))
+    current = set()
+    # Multiple historical root IDs can adopt the same identity. Prefer an already
+    # handled/reserved root, then the oldest row, so a second copy cannot be billed.
+    seen = set()
+    for job, capture, chunk, text in db.execute("""
+            SELECT i.job,i.capture,i.chunk,i.text_artifact
+            FROM extraction_identities i JOIN extraction_jobs j ON j.id=i.job
+            WHERE i.topic=? AND i.context_digest=? AND i.prompt_version=? AND i.model=?
+            ORDER BY CASE WHEN j.state IN ('succeeded','recovered','running') THEN 0
+                          WHEN j.state='deferred' THEN 1 WHEN j.state='split' THEN 2 ELSE 3 END, j.rowid""", (topic, digest, core.PROMPT_VERSION, core.MODEL)):
+        key = (capture, chunk, text)
+        if key not in seen:
+            seen.add(key)
+            current.add(job)
+
+    children = {}
+    for parent, metadata in db.execute("""
+            SELECT a.target,a.metadata FROM attempts a JOIN extraction_jobs j ON j.id=a.target
+            WHERE j.topic=? AND j.state='split' AND a.stage='split_extraction' AND a.outcome='succeeded'""",
+            (topic,)):
+        children.setdefault(parent, set()).update(c["job_id"] for c in json.loads(metadata)["children"])
+    pending = list(current)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child not in current:
+                current.add(child)
+                pending.append(child)
+
+    states = "('queued','failed')" if retry_failed else "('queued')"
+    candidates = db.execute(f"""SELECT j.*,t.payload topic_payload,c.source FROM extraction_jobs j
+        JOIN topics t ON t.id=j.topic JOIN captures c ON c.id=j.capture
+        WHERE j.topic=? AND j.state IN {states} AND j.attempts<2 ORDER BY j.chunk,j.rowid""", (topic,))
+    recorded = {r[0] for r in db.execute("""SELECT a.target FROM attempts a
+        JOIN extraction_jobs j ON j.id=a.target WHERE a.stage='dispatch_identity' AND j.topic=?""", (topic,))}
+    selected = []
+    with db:
+        for row in candidates:
+            if row["id"] in current:
+                if len(selected) < limit:
+                    selected.append(row)
+            elif row["id"] not in recorded:
+                store.attempt("dispatch_identity", row["id"], "skipped", metadata={
+                    "reason": "no_current_root_identity", "context_digest": digest,
+                    "model": core.MODEL, "prompt_version": core.PROMPT_VERSION})
+    return selected
+
+
 def collect(store, topic, limit, workers, *, maximum, input_rate, output_rate, retry_failed, existing_only):
     if topic == 'all' or not topic or limit <= 0 or workers not in range(1,9):
         raise ValueError('Extraction requires one topic, a positive limit and one through eight workers')
@@ -33,11 +87,11 @@ def collect(store, topic, limit, workers, *, maximum, input_rate, output_rate, r
     output_rate = amount(output_rate if output_rate is not None else os.getenv('FACTS_EXTRACT_OUTPUT_RATE'), 'output USD per million tokens')
     if ceiling > 0 and not os.getenv('FIREWORKS_API_KEY'):
         raise ValueError('Configure provider credentials before extraction')
-    if not existing_only: core.queue_extraction(store, topic)
-    states = "('queued','failed')" if retry_failed else "('queued')"
-    rows = iter(store.db.execute(f'''SELECT j.*,t.payload topic_payload,c.source FROM extraction_jobs j
-        JOIN topics t ON t.id=j.topic JOIN captures c ON c.id=j.capture
-        WHERE j.topic=? AND j.state IN {states} AND j.attempts<2 ORDER BY j.chunk,j.rowid LIMIT ?''', (topic,limit)).fetchall())
+    if existing_only:
+        core.adopt_extractions(store, topic)
+    else:
+        core.queue_extraction(store, topic)
+    rows = iter(dispatch_rows(store, topic, limit, retry_failed))
     report = {'id':uuid4().hex,'topic':topic,'model':core.MODEL,'maximum_usd':str(ceiling),
               'input_usd_per_million':str(input_rate),'output_usd_per_million':str(output_rate),
               'scheduled':0,'completed':0,'reserved_usd':'0','state':'finished',

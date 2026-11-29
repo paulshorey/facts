@@ -12,9 +12,10 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 from uuid import uuid4
 
-from .artifact_store import DirectoryStore, S3Store, digest_file, ensure_object, safe_path, verify_object
+from .artifact_store import DirectoryStore, S3Store, delivery_stop, digest_file, ensure_object, safe_path, verify_object
 from .core import ROOT, dumps, now
 from .errors import FactsError, failure_message, ProjectError
 from .runtime import exclusive_writer, writer_lock
@@ -230,15 +231,25 @@ def deliver(bundle, snapshot, remote, workers=4, progress=None):
     payload = load_manifest(bundle, snapshot); verify(bundle, snapshot)
     local = DirectoryStore(bundle)
     objects = list({f['sha256']: f for f in payload['files']}.values())
+    stop = threading.Event()
+
     def send(item):
-        key = object_key(item['sha256'])
-        return ensure_object(remote, key, local.path(key), item['sha256'], item['size'])
+        with delivery_stop.set(stop):
+            key = object_key(item['sha256'])
+            return ensure_object(remote, key, local.path(key), item['sha256'], item['size'])
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
         uploaded = 0
-        futures = [pool.submit(send, item) for item in objects]
-        for index, future in enumerate(as_completed(futures), 1):
-            uploaded += future.result()
-            if progress: progress(index, len(objects))
+        try:
+            futures = [pool.submit(send, item) for item in objects]
+            for index, future in enumerate(as_completed(futures), 1):
+                uploaded += future.result()
+                if progress: progress(index, len(objects))
+        except BaseException:
+            # Signal active workers before shutdown waits for their network calls.
+            stop.set()
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
     path = local.path(manifest_key(snapshot)); digest, size = digest_file(path)
     ensure_object(remote, manifest_key(snapshot), path, digest, size)
     receipt = {'snapshot': snapshot, 'destination': remote.identity, 'verified_objects': len(objects),

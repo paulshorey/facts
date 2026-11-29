@@ -1,8 +1,12 @@
 """Private content-addressed delivery; provider storage is not object-locked."""
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
+from contextvars import ContextVar
+
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import sys
@@ -13,7 +17,7 @@ from urllib.parse import urlsplit
 from .errors import FactsError, FactsRuntimeError, ProjectError
 
 
-# A single PutObject is limited to 5 GB by S3-compatible providers; larger files use parts.
+# Larger objects use multipart uploads to bound memory and individual request size.
 MULTIPART_THRESHOLD = 256 * 1024 * 1024
 MULTIPART_PART_SIZE = 64 * 1024 * 1024
 MULTIPART_MAX_PARTS = 10_000
@@ -22,6 +26,16 @@ KNOWN_CODES = frozenset('''AccessDenied BadDigest ConditionalRequestConflict Ent
     RequestTimeout RequestTimeTooSkewed ServiceUnavailable SignatureDoesNotMatch SlowDown'''.split())
 # Each multipart upload holds one part in memory, whatever the delivery worker count.
 _multipart_slots = threading.BoundedSemaphore(2)
+
+
+# Each delivery worker binds its own invocation's cancellation event.
+delivery_stop = ContextVar('delivery_stop', default=None)
+
+
+def check_delivery_stop():
+    event = delivery_stop.get()
+    if event is not None and event.is_set():
+        raise CancelledError('Delivery interrupted')
 
 
 class MissingObject(ProjectError, FileNotFoundError):
@@ -71,6 +85,7 @@ class DirectoryStore:
             try:
                 with Path(source).open('rb') as stream:
                     while chunk := stream.read(1024 * 1024):
+                        check_delivery_stop()
                         output.write(chunk)
                 output.flush(); os.fsync(output.fileno())
                 try:
@@ -141,6 +156,7 @@ class S3Store:
 
     def _upload(self, key, source, condition):
         from botocore.exceptions import ClientError
+        check_delivery_stop()
         size = Path(source).stat().st_size
         try:
             with Path(source).open('rb') as body:
@@ -164,16 +180,22 @@ class S3Store:
         """Sequential parts with per-part MD5; the caller re-reads and hashes the result."""
         target = {'Bucket': self.bucket, 'Key': self.key(key)}
         part_size = max(MULTIPART_PART_SIZE, -(-size // MULTIPART_MAX_PARTS))
+        check_delivery_stop()
         upload = self.client.create_multipart_upload(**target)['UploadId']
         try:
+            # A hard kill cannot run cleanup. Identify this exact upload even if
+            # another process is uploading the same content-addressed object.
+            print(json.dumps({"multipart_key": key, "upload_id": upload}), file=sys.stderr, flush=True)
             parts = []
             while chunk := body.read(part_size):
+                check_delivery_stop()
                 number = len(parts) + 1
                 checksum = base64.b64encode(hashlib.md5(chunk).digest()).decode()
                 etag = self.client.upload_part(**target, UploadId=upload, PartNumber=number,
                                                Body=chunk, ContentMD5=checksum)['ETag']
                 parts.append({'PartNumber': number, 'ETag': etag})
             # The condition is evaluated when the object is assembled, not when parts start.
+            check_delivery_stop()
             self.client.complete_multipart_upload(**target, UploadId=upload,
                                                   MultipartUpload={'Parts': parts}, **condition)
         except BaseException:
@@ -198,9 +220,11 @@ class S3Store:
 
 
 def verify_object(store, key, digest, size):
+    check_delivery_stop()
     calculated = hashlib.sha256(); length = 0
     with store.open(key) as stream:
         while chunk := stream.read(1024 * 1024):
+            check_delivery_stop()
             calculated.update(chunk); length += len(chunk)
     if length != size or calculated.hexdigest() != digest:
         raise FactsError('Artifact bytes do not match their manifest: ' + key)
