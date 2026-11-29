@@ -2,7 +2,6 @@ import hashlib
 import io
 import json
 import sqlite3
-from pathlib import Path
 
 from botocore.stub import Stubber, ANY
 import pytest

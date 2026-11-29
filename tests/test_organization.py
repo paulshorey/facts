@@ -7,12 +7,12 @@ import pytest
 from facts.contracts import GroupBatch, Observation, SemanticBatch, TableMapping, ValueColumn
 from facts.core import Store, dumps
 from facts.datasets import dataset
-from facts.organize import apply_semantic, input_digest, organize
+from facts.organize import apply_semantic, organize
 from facts.organize_fields import adapt_item, measurement, parse_date
 from facts.organize_groups import compatible
 from facts.organize_llm import Budget, enqueue, run_jobs
 from facts.organize_store import OrganizedStore
-from facts.organize_tables import infer_mapping, mapping_input, normalize_table, period, raw_rows, validate_mapping
+from facts.organize_tables import infer_mapping, normalize_table, period, validate_mapping
 
 
 def topic(store, slug="topic"):

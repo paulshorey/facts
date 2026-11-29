@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+
+      - name: Install from the lockfile
+        run: |
+          python -m pip install -r requirements.lock.txt
+          python -m pip install --no-deps -e .
+          python -m pip check
+
+      - name: Put the runner's PostgreSQL server binaries on PATH
+        # tests/test_postgres_sync.py starts a temporary cluster with initdb/pg_ctl
+        # and skips when they are missing; CI must run those tests, not skip them.
+        run: |
+          bindir="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)"
+          test -x "$bindir/initdb" && test -x "$bindir/pg_ctl"
+          echo "$bindir" >> "$GITHUB_PATH"
+          "$bindir/initdb" --version
+
+      - name: Lint
+        run: python -m ruff check --output-format=github .
+
+      - name: Compile
+        run: python -m compileall -q src
+
+      - name: Test
+        run: python -m pytest -q -rs --junitxml=pytest-report.xml
+
+      - name: Require the PostgreSQL integration tests to have run
+        run: |
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = [c for c in ET.parse("pytest-report.xml").iter("testcase")
+                   if c.get("classname", "").endswith("test_postgres_sync")]
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          print(f"test_postgres_sync: {len(cases)} collected, {len(skipped)} skipped")
+          if not cases or skipped:
+              sys.exit(f"PostgreSQL integration tests did not all run: {skipped}")
+          PY
+
+      - name: Whitespace check
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --check "origin/${{ github.base_ref }}...HEAD"
+          else
+            git diff --check "${{ github.event.before }}" HEAD || git diff --check HEAD~1 HEAD
+          fi

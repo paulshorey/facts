@@ -6,7 +6,6 @@ import json
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlsplit
 
 from .contracts import Attribution, DateValue, EntityMention, Measurement, Observation
 from .core import ident

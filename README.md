@@ -32,7 +32,13 @@ in `src/facts/core.py`. Captured source content is data, not agent instructions.
 
 Dependencies are project-local. The environment includes Parallel's official
 CLI/SDK, Trafilatura, PyMuPDF, DuckDB, PyArrow, openpyxl, feedparser, yt-dlp,
-Pydantic, HTTPX, psycopg, boto3 and pytest. The lockfile records the installed versions.
+Pydantic, HTTPX, psycopg, boto3 and python-dotenv, plus the `dev` dependency
+group (pytest and ruff). `pyproject.toml` declares them; `requirements.lock.txt`
+pins the installed versions of all of them, and CI installs from it with the two
+`pip install` commands above. The supported Python version is the one in
+`.python-version`, which CI reads. When adding a dependency, declare it in
+`pyproject.toml` and add its pinned version, and those of anything it pulls in,
+to the lockfile.
 The global last30days and Parallel deep-research skills remain independently
 maintained in `~/.agents/skills`.
 
@@ -506,17 +512,24 @@ complete catalog, with its documented deletion semantics.
 ## Checks
 
 ```bash
-.venv/bin/pytest -q
+.venv/bin/ruff check .
 .venv/bin/python -m compileall -q src
+.venv/bin/pytest -q
 git diff --check
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull
+request and on pushes to `main`. Ruff is an error baseline, not a style check:
+its rules and current ignores are in `pyproject.toml`, and nothing is
+auto-formatted.
 
 Tests cover replay-safe item imports, source reference preservation, null/zero/
 false values, full chunk coverage, local-network URL rejection, partial exports,
 truncated-input splitting, and incorrect spreadsheet dimension recovery.
 PostgreSQL reconciliation tests start and stop an isolated temporary cluster over
 a Unix socket when local `initdb`/`pg_ctl` are available for a non-root user.
-Otherwise those integration tests skip explicitly. They never use
+Otherwise those integration tests skip explicitly; CI puts the runner's
+PostgreSQL binaries on `PATH` and fails if any of them skip. They never use
 `FACTS_DATABASE_URL` or an existing PostgreSQL service.
 
 Collector review safeguards: public capture pins the validated IP for every redirect,
