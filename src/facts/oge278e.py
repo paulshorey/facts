@@ -82,6 +82,8 @@ CURRENCIES = {"EURO": "EUR", "GBP": "GBP"}
 EMPTY_ENTRY = re.compile(r"N/A|None", re.I)
 ATTACHMENT_PREFIX = re.compile(r"See\s+attached\b", re.I)
 SCHEDULE_REFERENCE = re.compile(r"See\s+attached\s+(Schedule\s+\w+)\.?", re.I)
+# Where one copy prints a part or label; two copies of the same filing can differ in these.
+PAGE_LOCATIONS = {"pdf_page", "first_pdf_page", "last_pdf_page", "pages"}
 
 
 def number(text):
@@ -288,6 +290,7 @@ def parse_filing(pdf, filer=FILER):
     previous = {}
     schedule_references = []
     state = {}
+    unnamed_before = []
     for page in pages:
         key = (page["part"], page["schedule"])
         layout = LAYOUT.get(key)
@@ -302,7 +305,14 @@ def parse_filing(pdf, filer=FILER):
                 # A page that names a form part or schedule must yield its table.
                 problems.append(f"PDF page {page['pdf_page']}: no table was read for "
                                 f"{page['schedule'] or 'Part ' + str(page['part'])}")
+            # A page that names a part, schedule or exhibit belongs to that, not to what follows.
+            if page["part"] is not None or page["schedule"] or page["attachment"]:
+                unnamed_before = []
+            else:
+                unnamed_before.append((page["printed_page"], page["printed_total"]))
             continue
+        # The printed numbering of the unnamed pages directly before this one.
+        leading, unnamed_before = unnamed_before, []
         number_ = page["pdf_page"]
         header = page["header"]
         while len(header) > len(layout.columns) and not header[-1]:
@@ -325,7 +335,14 @@ def parse_filing(pdf, filer=FILER):
         if page["printed_page"] is None:
             problems.append(f"PDF page {number_}: no printed page number")
         elif group["printed"] is None:
-            if page["printed_page"] not in {1, number_}:
+            # A sequence opening on printed page N needs N-1 unnamed pages directly before it, each
+            # unnumbered or numbered as that page of the same sequence; pages of the form, a schedule
+            # or another numbering cannot stand in for its missing pages. More unnamed pages than
+            # that is material in front, such as a mirror's cover page.
+            needed = page["printed_page"] - 1
+            own = leading[len(leading) - needed:] if 0 <= needed <= len(leading) else None
+            if own is None or any(printed is not None and (printed, total) != (index, page["printed_total"])
+                                  for index, (printed, total) in enumerate(own, 1)):
                 problems.append(f"PDF page {number_}: printed page {page['printed_page']} does not start a sequence")
         elif (page["printed_page"] != group["printed"] + 1 or number_ != group["pdf"] + 1
               or page["printed_total"] != group["total"]):
@@ -532,9 +549,17 @@ def earlier_items(root, sources, topic):
 
 
 def comparable(parsed):
-    """The filled rows, and per part the blank row count, placeholder text and labels that yield no item."""
-    return [{key: row[key] for key in ("part", "schedule", "pdf_page", "page_row", "number", "section", "cells",
-                                       "status")} for row in parsed["rows"]], parsed["parts"], parsed["labels"]
+    """What a copy says, wherever it prints it: the filled rows in order, and per part the blank
+    row count, placeholder text and labels that yield no item.
+
+    PDF page numbers and positions on the page belong to one copy (a mirror can add a cover page
+    or break pages elsewhere), so they are cited per copy by `row_locator` and not compared here.
+    """
+    rows = [{key: row[key] for key in ("part", "schedule", "number", "section", "cells", "status")}
+            for row in parsed["rows"]]
+    parts = [{key: value for key, value in part.items() if key not in PAGE_LOCATIONS} for part in parsed["parts"]]
+    labels = [{key: value for key, value in label.items() if key not in PAGE_LOCATIONS} for label in parsed["labels"]]
+    return rows, parts, labels
 
 
 def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):

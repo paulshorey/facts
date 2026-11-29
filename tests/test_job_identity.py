@@ -276,3 +276,66 @@ def test_historical_and_incomplete_splits_leave_other_jobs_runnable(tmp_path):
     record = store.db.execute("SELECT metadata FROM attempts WHERE stage='dispatch_identity' AND target=?",
                               (parents[1]["id"],)).fetchone()
     assert json.loads(record[0])["reason"] == "incomplete_or_divergent_split_plan"
+
+
+def test_status_separates_the_dispatchable_queue_from_identity_exclusions_without_writing(tmp_path):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued",))
+    core.adopt_extractions(store)
+    total = len(jobs(store))
+    reader = triage.CatalogReader(tmp_path)
+
+    def queue():
+        topic = core.status(reader)["topics"]["topic"]
+        assert topic["extraction_jobs"]["queued"] == sum(
+            [topic["extraction_queue"]["dispatchable"], topic["extraction_queue"]["attempts_exhausted"],
+             *topic["extraction_queue"]["excluded_by_identity"].values()])
+        return topic["extraction_queue"]
+
+    assert queue() == {"dispatchable": total, "excluded_by_identity": {}, "attempts_exhausted": 0}
+    store.db.execute("UPDATE extraction_jobs SET attempts=2 WHERE id=(SELECT id FROM extraction_jobs ORDER BY chunk LIMIT 1)")
+    store.db.commit()
+    assert queue() == {"dispatchable": total - 1, "excluded_by_identity": {}, "attempts_exhausted": 1}
+    # A changed request leaves the old jobs queued; no run under the new request will send them.
+    set_topic(store, request="A new request")
+    written = store.db.execute("SELECT count(*) FROM attempts").fetchone()[0]
+    assert queue() == {"dispatchable": 0, "excluded_by_identity": {"no_dispatchable_root": total - 1},
+                       "attempts_exhausted": 1}
+    assert store.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == written
+    assert dispatch_rows(store, "topic", 100, False) == []
+    queued = core.queue_extraction(store, "topic")
+    store.db.commit()
+    report = queue()
+    assert report["dispatchable"] == queued == len(dispatch_rows(store, "topic", 10**6, False))
+    assert report["excluded_by_identity"] == {"no_dispatchable_root": total - 1}
+    reader.db.close()
+
+
+def test_status_counts_legacy_jobs_as_the_run_that_adopts_them_would(tmp_path):
+    from facts.extraction import dispatch_rows
+    store = legacy_catalog(tmp_path, states=("queued", "queued", "succeeded"))
+    # Another ID for the first chunk's work, as a legacy catalog can hold; only one copy is sent.
+    first = store.db.execute("SELECT * FROM extraction_jobs ORDER BY chunk LIMIT 1").fetchone()
+    store.db.execute("INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version,state) VALUES (?,?,?,?,?,?,?)",
+                     ("extract_duplicate", "topic", first["capture"], first["chunk"], first["text_artifact"],
+                      first["prompt_version"], "queued"))
+    store.db.commit()
+    assert store.db.execute("SELECT count(*) FROM extraction_identities").fetchone()[0] == 0
+    reader = triage.CatalogReader(tmp_path)
+    before = core.status(reader)["topics"]["topic"]
+    assert not reader.db.in_transaction
+    assert store.db.execute("SELECT count(*) FROM extraction_identities").fetchone()[0] == 0
+    assert before["extraction_queue"]["excluded_by_identity"] == {"equivalent_job_history": 1}
+    core.adopt_extractions(store)
+    selected = dispatch_rows(store, "topic", 10**6, False)
+    assert before["extraction_queue"]["dispatchable"] == len(selected) > 0
+    assert core.status(reader)["topics"]["topic"]["extraction_queue"] == before["extraction_queue"]
+    reader.db.close()
+
+
+def test_status_reports_no_queue_split_for_a_catalog_without_identity_tables(tmp_path):
+    store = legacy_catalog(tmp_path, states=("queued",))
+    store.db.execute("DROP TABLE extraction_identities"); store.db.execute("DROP TABLE extraction_contexts")
+    store.db.commit()
+    topic = core.status(store)["topics"]["topic"]
+    assert topic["extraction_queue"] is None and topic["extraction_jobs"]["queued"] > 0

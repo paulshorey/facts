@@ -16,15 +16,20 @@ from . import postgres_read_model
 BASE_TABLES = ('topics', 'searches', 'sources', 'captures', 'items', 'datasets', 'extraction_jobs', 'attempts')
 # Stored job identities and their request contexts; absent from catalogs that predate them.
 IDENTITY_TABLES = ('extraction_identities', 'extraction_contexts')
+# Edition records: each evidence window, the request each search sent for it, and which
+# sources, captures and items it collected. Absent before a catalog's first `Store` open with them.
+EDITION_TABLES = ('editions', 'search_runs', 'edition_members')
+# Not mirrored: followup_rankings is derived from followups and rewritten by each promotion run.
 ORGANIZED_TABLES = ('organized_records', 'organized_entities', 'organized_aliases', 'organized_groups', 'organized_group_history',
                     'organized_memberships', 'organized_relations', 'organized_links', 'organized_coverage',
                     'organized_jobs', 'organized_runs', 'organized_tables', 'organized_mappings')
+OPTIONAL_TABLES = (*IDENTITY_TABLES, *EDITION_TABLES, *ORGANIZED_TABLES)
 SYNC_LOCK = (int.from_bytes(b'fact'), int.from_bytes(b'sync'))
 
 
 def synchronized_kinds(store):
     present = {row[0] for row in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    return [*BASE_TABLES, 'followups', 'topic_sources', *[table for table in (*IDENTITY_TABLES, *ORGANIZED_TABLES) if table in present]]
+    return [*BASE_TABLES, 'followups', 'topic_sources', *[table for table in OPTIONAL_TABLES if table in present]]
 
 
 @contextlib.contextmanager
@@ -52,8 +57,8 @@ def records(store):
     for row in store.db.execute('SELECT * FROM topic_sources'):
         value=dict(row)
         yield 'topic_sources',ident('membership',value),row['topic'],value
-    # Organization is optional and may not have run on a fresh collector.
-    for table in (*IDENTITY_TABLES, *ORGANIZED_TABLES):
+    # Organization is optional and may not have run; older catalogs lack the identity and edition tables.
+    for table in OPTIONAL_TABLES:
         if not store.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             continue
         keys = [r['name'] for r in sorted(store.db.execute(f'PRAGMA table_info({table})'), key=lambda r:r['pk']) if r['pk']]
@@ -157,8 +162,11 @@ def validate_delivery(root, bundle, snapshot, receipt_path, destination):
             path=Path(root)/entry['path']
             if not path.is_file() or digest_file(path) != (entry['sha256'],entry['size']):
                 raise FactsError('Restored root organized table files differ from the snapshot manifest')
-    receipt=json.loads(Path(receipt_path).read_text())
-    if (receipt.get('snapshot') != snapshot or not receipt.get('verified_at')
+    try:
+        receipt=json.loads(Path(receipt_path).read_text())
+    except (OSError, ValueError):
+        raise FactsError('Artifact delivery receipt could not be read as JSON') from None
+    if (not isinstance(receipt, dict) or receipt.get('snapshot') != snapshot or not receipt.get('verified_at')
             or receipt.get('destination') != destination
             or type(receipt.get('verified_objects')) is not int
             or receipt['verified_objects'] != len({f['sha256'] for f in manifest['files']})):
@@ -214,6 +222,8 @@ def _run_migrations(apply, root=ROOT):
 
 def _run_import(args):
     from .organize_store import OrganizedStore
+    if not (Path(args.root)/'storage/catalog.sqlite').is_file():
+        raise FactsError('No catalog at storage/catalog.sqlite under the given --root')
     # Reading counts should not initialize tables or alter collection state.
     s=OrganizedStore(args.root,readonly=True)
     try:

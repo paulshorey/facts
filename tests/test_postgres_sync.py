@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from uuid import uuid4
 
 import psycopg
@@ -239,19 +240,28 @@ def test_lost_local_receipt_retries_without_duplicate_remote_receipt(tmp_path,po
     assert len(list((root/'storage/deliveries/postgres').rglob('*.json')))==1
 
 
-def test_database_disconnect_keeps_previous_mirror_and_can_retry(tmp_path,postgres,monkeypatch):
+@pytest.mark.parametrize('pause', [0, 0.2], ids=['error-read-after-copy', 'socket-closed-during-copy'])
+def test_database_disconnect_keeps_previous_mirror_and_can_retry(tmp_path,postgres,monkeypatch,pause):
     store=Store(tmp_path);add_topic(store)
     first=postgres_sync.sync_records(store,postgres)
     store.db.execute("UPDATE topics SET payload='{}'");store.db.commit()
     original=postgres_sync.records
-    with psycopg.connect(postgres.info.dsn,autocommit=True) as writer:
+    # Not a `with` block: its exit commits, and when the backend is gone before the copy ends
+    # psycopg leaves this connection mid-command, where a commit fails. close() is always safe.
+    writer=psycopg.connect(postgres.info.dsn,autocommit=True)
+    try:
         def interrupted(s):
             for index,row in enumerate(original(s)):
                 if index==0:
                     postgres.execute('SELECT pg_terminate_backend(%s)',(writer.info.backend_pid,))
+                    # Termination is asynchronous. Without a pause the copy usually ends first and
+                    # reads the server's error; with one the socket is already closed. Both must hold.
+                    time.sleep(pause)
                 yield row
         monkeypatch.setattr(postgres_sync,'records',interrupted)
         with pytest.raises(psycopg.OperationalError): postgres_sync.sync_records(store,writer)
+    finally:
+        writer.close()
     assert not store.db.in_transaction
     assert postgres.execute('SELECT receipt_id FROM facts.mirror_state').fetchone()[0]==first['receipt_id']
     assert postgres.execute("SELECT payload->'payload'->>'title' FROM facts.records WHERE kind='topics'").fetchone()[0]=='before'
@@ -539,3 +549,32 @@ def test_sync_mirrors_job_identities_and_leaves_them_alone_when_the_schema_lacks
     report = postgres_sync.sync_records(store, postgres)
     assert "extraction_identities" not in report["synchronized_kinds"] and report["deleted_records"] == 0
     assert postgres.execute("SELECT count(*) FROM facts.records WHERE kind IN ('extraction_identities','extraction_contexts')").fetchone()[0] == 2
+
+
+def test_sync_mirrors_edition_records_and_not_the_derived_followup_ranking(tmp_path, postgres):
+    store = Store(tmp_path); add_topic(store)
+    store.db.execute("INSERT INTO searches(id,topic,family,payload) VALUES ('search','topic','official','{}')")
+    store.db.execute("INSERT INTO editions VALUES ('edition','topic','2025-01-20','2026-11-28','2026-10-16','2026-11-28T00:00:00Z')")
+    store.db.execute("""INSERT INTO search_runs(id,search,edition,topic,family,payload)
+        VALUES ('run','search','edition','topic','official','{"objective":"sent"}')""")
+    store.db.execute("INSERT INTO edition_members VALUES ('topic','capture','capture-1','edition','2026-11-28T00:00:01Z')")
+    store.db.execute("CREATE TABLE followup_rankings (topic TEXT, query TEXT, disposition TEXT)")
+    store.db.execute("INSERT INTO followup_rankings VALUES ('topic','a query','candidate')")
+    store.db.commit()
+    report = postgres_sync.sync_records(store, postgres)
+    assert [report["counts"][kind] for kind in ("editions", "search_runs", "edition_members")] == [1, 1, 1]
+    assert "followup_rankings" not in report["synchronized_kinds"]
+    rows = {kind: (rid, topic, payload) for kind, rid, topic, payload in postgres.execute(
+        "SELECT kind,id,topic,payload FROM facts.records WHERE kind IN ('editions','search_runs','edition_members')")}
+    assert rows["editions"][:2] == ("edition", "topic") and rows["editions"][2]["previous_date_to"] == "2026-10-16"
+    assert rows["search_runs"][0] == "run" and rows["search_runs"][2]["payload"] == {"objective": "sent"}
+    member_id, topic, member = rows["edition_members"]
+    assert topic == "topic" and (member["kind"], member["record"], member["edition"]) == ("capture", "capture-1", "edition")
+    assert member_id == postgres_sync.ident("edition_members", "topic", "capture", "capture-1")
+    # A catalog that predates editions is not authoritative for those kinds.
+    for table in ("edition_members", "search_runs", "editions"):
+        store.db.execute(f"DROP TABLE {table}")
+    store.db.commit()
+    report = postgres_sync.sync_records(store, postgres)
+    assert "editions" not in report["synchronized_kinds"] and report["deleted_records"] == 0
+    assert postgres.execute("SELECT count(*) FROM facts.records WHERE kind IN ('editions','search_runs','edition_members')").fetchone()[0] == 3

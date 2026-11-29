@@ -194,6 +194,20 @@ exclusion is recorded in a `dispatch_identity` attempt. Reverting the context
 allows eligible work for that identity to resume. The job limit counts eligible
 jobs. Adoption and selection run under the collector's writer lock.
 
+`facts status` therefore reports two things per topic. `extraction_jobs` counts
+jobs by state, and its `queued` includes old rows that no run will send.
+`extraction_queue` splits those queued jobs with the selection a `normalize` run
+applies under the current topic context, `FACTS_MODEL` and prompt version:
+`dispatchable` (what the next run can send), `excluded_by_identity` by reason
+(`no_dispatchable_root`: the job belongs to another context, model or prompt;
+`equivalent_job_history`: an equivalent copy already covers, failed or exhausted
+the work) and `attempts_exhausted` (two attempts used). It is computed on each
+call, reads only, and so also covers jobs no run has examined yet, including
+legacy jobs a run would adopt before selecting. It uses the topic as last loaded
+into the catalog and reads no topic file, so after a model-facing edit to a topic
+file it shows the previous context's split until a writing command reloads topics.
+It is `null` for a catalog that predates the identity tables.
+
 The SQLite catalog remains the local collection journal; the dedicated development
 PostgreSQL database receives explicit verified mirror imports. Supported mutating
 entrypoints and backup share one nonblocking, reentrant, collector-wide file lock
@@ -322,8 +336,8 @@ names its edition; a run's captures and headline items carry `search_run` and
 and item created while an edition is open to that edition, once: an item belongs
 to the edition of the capture it was extracted from, however much later the
 extraction runs. Records from before a topic's first edition have no row. These
-three tables are fingerprinted in backups when present; they are not yet mirrored
-to PostgreSQL.
+three tables are fingerprinted in backups and mirrored to PostgreSQL when the
+catalog has them.
 
 ## Bulk datasets and source expansion
 
@@ -392,6 +406,12 @@ rank, evidence, ranking version) and logs an `expand_followups` attempt naming w
 it promoted. `discovery preview` computes the same ranking without a writer lock or
 any write; add `--json` for the per-query specificity reasons. Tune the patterns and
 weights in `followups.py` and change its `VERSION` when you do.
+
+`followup_rankings` is derived: it can be rebuilt from `followups`, `searches` and
+`sources` at any time, and each promotion run replaces a topic's rows. It travels
+inside the catalog file of a backup, but it is deliberately not in the backup's
+table fingerprints and not mirrored to PostgreSQL. What a run promoted is kept in
+its `expand_followups` attempt and in the saved searches, which are both.
 
 ## Storage and exports
 
@@ -586,10 +606,14 @@ and mirrors versioned record envelopes into `facts.records`, with topic, kind an
 JSONB indexes. One complete local catalog is authoritative for the synchronized
 kinds in that PostgreSQL target. It stages one consistent SQLite snapshot using
 COPY, upserts current envelopes and deletes remote IDs absent locally in one
-transaction. Present but empty kinds are cleared; optional organization and
+transaction. Present but empty kinds are cleared; optional organization,
 job-identity kinds (`extraction_identities`, keyed by job ID, and
-`extraction_contexts`, keyed by context digest) missing from an older local schema
-and unknown remote kinds remain untouched.
+`extraction_contexts`, keyed by context digest) and edition kinds (`editions` and
+`search_runs`, keyed by their IDs, and `edition_members`, keyed by a digest of
+topic, record kind and record ID) missing from an older local schema
+and unknown remote kinds remain untouched. These kinds need no schema migration:
+`facts.records` is generic by kind. The typed `research` read model does not
+include them. `followup_rankings` is derived and is not mirrored.
 Historical versions still present locally remain in the mirror. Mirror writers
 serialize; ordinary readers can continue reading the previous committed snapshot.
 Failure rolls back the entire apply, including its deletions. Other database
@@ -767,8 +791,9 @@ has stopped. Set `key` to the listed key with the configured prefix and its
 following slash removed, use the listed upload ID, and verify removal as above.
 If ownership is unclear, retain the upload while reconciling it with other writers.
 
-Both commands print the messages this project wrote, such as a changed source file
-or a mismatched receipt. Errors from drivers (PostgreSQL, S3, the filesystem) can
+Both commands print the messages this project wrote, such as a changed source file,
+a snapshot the bundle does not hold, a root without a catalog, or a missing or
+mismatched receipt. Errors from drivers (PostgreSQL, S3, the filesystem) can
 carry connection details, so only their class is printed and the full traceback is
 saved to an owner-only, dot-prefixed file under `storage/diagnostics/` (list it with `ls -a`), which is ignored by Git
 and excluded from snapshots. Treat those files as private and delete them when done.
@@ -1140,8 +1165,8 @@ Blank numbered rows of the form and rows that state only `N/A` or
 number is not readable. `rows_total` counts filled rows only;
 `rows_blank` and `rows_placeholder` report the others beside it. A table page
 whose filer name cell names someone else, or cannot be located, stops
-collection. A blank name cell is tolerated. A copy with different bytes is cited by its own printed
-page numbers and row bounds.
+collection. A blank name cell is tolerated. A copy with different bytes is cited by its own PDF page,
+printed page numbers and row bounds.
 
 Each item keeps the part, schedule, account label, printed row number, printed
 and PDF page, the position and bounds of the row on its page, the PDF digest and
@@ -1165,7 +1190,13 @@ three have the same bytes, as did the official OGE copy fetched on November 28,
 OGE capture first and the other two as additional references. If a later
 capture differs in bytes, each distinct PDF is parsed separately and collection
 stops unless they agree row for row, including the blank rows, placeholders
-and labels that yield no item.
+and labels that yield no item. The comparison covers what the rows say and their
+order: part, schedule, printed row number, account label, cells and status. It
+does not cover where a copy prints them, so a mirror that adds a cover page or
+breaks pages elsewhere still agrees, and each copy must pass the structural
+checks on its own. A page sequence may start after unnumbered pages (printed
+page 2 on PDF page 3); it may not start with fewer PDF pages before it than its
+printed number requires.
 
 Measured on November 28, 2026 (SHA-256 `84b5987e…977ca402`, 927 pages):
 

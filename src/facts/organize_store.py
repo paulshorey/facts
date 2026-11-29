@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .contracts import VERSION, Observation, SeriesDefinition
 from .core import ROOT, Store, dumps, ident, source_checks
+from .errors import FactsRuntimeError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS organized_records (
@@ -109,7 +110,7 @@ class OrganizedStore:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     handle.close()
-                    raise RuntimeError(f"Another organizing process owns topic {topic}") from None
+                    raise FactsRuntimeError(f"Another organizing process owns topic {topic}") from None
                 handles.append(handle)
             yield
         finally:
