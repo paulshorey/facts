@@ -65,8 +65,9 @@ block that configures the collector's own stages for that topic:
 | `categories` | Ordered category taxonomy for organized observations and the semantic prompt. End it with an `other` entry that has no terms. | every observation is `other` |
 
 Defaults and validation are in `src/facts/topic_config.py`; an unknown key in
-`collection`, a blank entry or a repeated category `id` fails `facts init` and every
-collector command. The checked-out topic
+`collection`, a blank entry, a repeated category `id` or a taxonomy that does not end
+with `other` fails `facts init` and every collector command; so does a topic file
+that cannot be parsed. The checked-out topic
 file is authoritative, so settings apply without first reloading topics into the
 catalog. A new topic works with no `collection` block and improves when given one.
 

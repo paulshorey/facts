@@ -70,6 +70,10 @@ class Collection(_Strict):
         ids = [c.id for c in self.categories]
         if len(ids) != len(set(ids)):
             raise ValueError("category ids must be unique")
+        # Unmatched observations are filed under ``other``; the semantic stage accepts
+        # only listed ids, so a taxonomy must offer it.
+        if ids and (ids[-1] != "other" or self.categories[-1].terms):
+            raise ValueError("categories must end with an 'other' entry that has no terms")
         return self
 
 
@@ -103,10 +107,10 @@ GENERIC_GROUPING = GroupingRules(GENERIC_STOPWORDS, GENERIC_ACTIONS)
 
 def resolve(definition):
     """Effective settings for one topic definition (a parsed topic file or stored payload)."""
-    block = definition.get("collection")
-    if block is not None and not isinstance(block, dict):
+    block = definition.get("collection", {})
+    if not isinstance(block, dict):  # an explicit null is a mistake, not an absent block
         raise ValueError("collection must be an object")
-    config = Collection.model_validate(block or {})
+    config = Collection.model_validate(block)
     hosts = GENERIC_LINK_HOSTS if config.discovery.link_hosts is None else config.discovery.link_hosts
     extensions = GENERIC_LINK_EXTENSIONS if config.discovery.link_extensions is None else config.discovery.link_extensions
     actions = GENERIC_ACTIONS if config.grouping.actions is None else config.grouping.actions
@@ -122,14 +126,17 @@ def definition(store, slug):
     """A topic's definition: its file under ``topics/`` when present, else the stored payload.
 
     The file is authoritative so settings always match the checked-out definitions, even
-    before a collector command has reloaded them into the catalog. Reads only.
+    before a collector command has reloaded them into the catalog. Reads only. A
+    ``<slug>.json`` that cannot be parsed is an error, never a reason to use older settings.
     """
     folder = Path(store.root) / "topics"
     direct = folder / f"{slug}.json"
     for path in ([direct] if direct.exists() else []) + sorted(folder.glob("*.json")):
         try:
             value = json.loads(path.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
+            if path == direct:
+                raise ValueError(f"cannot read topic definition {path}: {error}") from error
             continue
         if isinstance(value, dict) and value.get("slug") == slug:
             return value

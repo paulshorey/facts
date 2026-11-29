@@ -95,6 +95,18 @@ def test_settings_prefer_the_topic_file_and_fall_back_to_the_stored_payload(tmp_
     assert resolved.follows("https://data.file.example/x") and not resolved.follows("https://notfile.example/x")
 
 
+def test_an_unreadable_topic_file_is_an_error_not_a_fallback(tmp_path):
+    store = core.Store(tmp_path)
+    store.db.execute("INSERT INTO topics VALUES ('t',?)", (core.dumps({"slug": "t", "collection": {"discovery": {"link_hosts": ["stored.example"]}}}),))
+    (tmp_path / "topics").mkdir()
+    (tmp_path / "topics/t.json").write_text('{"slug": "t",}')
+    (tmp_path / "topics/zz-other.json").write_text("not json")
+    with pytest.raises(ValueError, match="t.json"):
+        topic_config.settings(store, "t")
+    (tmp_path / "topics/t.json").unlink()
+    assert topic_config.settings(store, "t").link_hosts == ("stored.example",)
+
+
 def test_malformed_settings_are_rejected_when_topics_load(tmp_path):
     (tmp_path / "topics").mkdir()
     (tmp_path / "topics/t.json").write_text(json.dumps({"slug": "t", "collection": {"grouping": {"stopword": ["typo"]}}}))
@@ -105,12 +117,14 @@ def test_malformed_settings_are_rejected_when_topics_load(tmp_path):
 
 
 @pytest.mark.parametrize("block", [
-    [], "gov",
+    [], "gov", None,
+    {"categories": [{"id": "duration", "terms": ["saidi"]}]},
+    {"categories": [{"id": "other", "terms": []}, {"id": "duration", "terms": ["saidi"]}]},
     {"discovery": {"link_extensions": [""]}},
     {"discovery": {"link_hosts": ["."]}},
     {"grouping": {"actions": [" "]}},
-    {"categories": [{"id": "a", "terms": ["x"]}, {"id": "a", "terms": ["y"]}]},
-    {"categories": [{"id": "a", "terms": [""]}]},
+    {"categories": [{"id": "a", "terms": ["x"]}, {"id": "a", "terms": ["y"]}, {"id": "other"}]},
+    {"categories": [{"id": "a", "terms": [""]}, {"id": "other"}]},
 ])
 def test_settings_that_would_silently_misbehave_are_rejected(block):
     with pytest.raises(ValueError):
@@ -118,9 +132,9 @@ def test_settings_that_would_silently_misbehave_are_rejected(block):
 
 
 def test_matching_ignores_case_in_configured_terms():
-    resolved = topic_config.resolve({"slug": "t", "collection": {"grouping": {"actions": ["Pardon"]}, "categories": [{"id": "duration", "terms": ["SAIDI"]}]}})
+    resolved = topic_config.resolve({"slug": "t", "collection": {"grouping": {"actions": ["Pardon"]}, "categories": [{"id": "duration", "terms": ["SAIDI"]}, {"id": "other"}]}})
     assert resolved.grouping.actions == ("pardon",)
-    assert resolved.taxonomy == {"duration": ["SAIDI"]} and categories(resolved.taxonomy, "State saidi") == ["duration"]
+    assert resolved.taxonomy == {"duration": ["SAIDI"], "other": []} and categories(resolved.taxonomy, "State saidi") == ["duration"]
 
 
 def test_grouping_rules_come_from_the_topic():
