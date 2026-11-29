@@ -34,7 +34,7 @@ DEFAULT = {
 
 
 def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original",
-           unruled_last_row=None, beside=None, untitled=None):
+           unruled_last_row=None, beside=None, untitled=None, schedule_part=2, with_schedule=True):
     """A cover page, one ruled page per form part, a second transactions page and an attached schedule."""
     tables = {**DEFAULT, **(changes or {})}
     order = [key for key in DEFAULT if key[1] is None]
@@ -47,7 +47,7 @@ def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, titl
     with pymupdf.open() as doc:
         doc.set_metadata({"title": title})
         doc.new_page(width=792, height=612).insert_text((100, 100), f"{oge278e.FILER} cover page", fontsize=8)
-        schedule = [((2, "Schedule 1"), tables[(2, "Schedule 1")])]
+        schedule = [((2, "Schedule 1"), tables[(2, "Schedule 1")])] if with_schedule else []
         for position, (key, rows) in enumerate(pages + schedule, 2):
             layout = oge278e.LAYOUT[key]
             page = doc.new_page(width=792, height=612)
@@ -58,7 +58,7 @@ def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, titl
             printed = (page_numbers or {}).get(position, position)
             put(20, 20, oge278e.FILER)
             if key[1]:
-                put(300, 30, f"{key[1]} for Part {key[0]}")
+                put(300, 30, f"{key[1]} for Part {schedule_part}")
                 put(600, 20, "Page 1 of 1")
             else:
                 put(600, 20, f"Page {printed} of {total}")
@@ -194,6 +194,8 @@ def test_unreadable_rows_are_reported_and_never_saved(tmp_path, row, reason):
     ({"unruled_last_row": (9, None)}, "numbered text under the table"),
     ({"beside": (9, None)}, "text beside the table"),
     ({"untitled": (2, "Schedule 1")}, "no table was read for Schedule 1"),
+    ({"with_schedule": False}, "Part 2 points to Schedule 1, which was not read"),
+    ({"schedule_part": 3}, "Schedule 1 is printed for Part 3"),
     ({"changes": {(1, None): [["1.", "CIC Digital LLC", "", "", "Manager"], ["2."], ["4.", "Club", "", "", "President"]]}},
      "row 4. follows row 2"),
 ])
@@ -289,6 +291,20 @@ def test_distinct_copies_must_agree_row_for_row(tmp_path):
     with pytest.raises(ValueError, match="disagree"):
         run(root, collect=True)
     assert items(root) == []
+
+
+def test_label_outside_a_sectioned_part_is_unresolved():
+    parsed = oge278e.parse_filing(filing({(8, None): [["", "Axos Bank"]]}))
+    assert parsed["unresolved_reasons"] == {"no printed row number": 1}
+
+
+def test_topics_do_not_share_row_identities(tmp_path):
+    root = catalog(tmp_path, (OFFICIAL, filing()))
+    run(root, collect=True)
+    run(root, collect=True, topic="another-topic")
+    saved = items(root)
+    assert len(saved) == 28 and len({item["id"] for item in saved}) == 28
+    assert sorted({item["topic"] for item in saved}) == ["another-topic", oge278e.TOPIC]
 
 
 def test_missing_capture_is_reported(tmp_path):

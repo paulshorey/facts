@@ -71,6 +71,8 @@ LAYOUTS = (
            ("source", "location", "description", "value"), ("source", "description", "value")),
 )
 LAYOUT = {(layout.part, layout.schedule): layout for layout in LAYOUTS}
+# Only these tables print account or section labels between their rows.
+SECTIONED = {(2, "Schedule 1"), (5, None), (6, None), (7, None)}
 AMOUNT_FIELDS = {"value", "income_amount", "amount"}
 TRANSACTION_TYPES = {"purchase", "sale", "exchange"}
 NUMBER = re.compile(r"(\d+)\.?|(\d+)\.(\d+)([a-z]?)")
@@ -294,6 +296,8 @@ def parse_filing(pdf, filer=FILER):
         if tuple(header) != layout.columns:
             problems.append(f"PDF page {number_}: header {header} differs from Part {layout.part}")
             continue
+        if page["attachment"] and page["attachment_part"] != layout.part:
+            problems.append(f"PDF page {number_}: {page['attachment']} is printed for Part {page['attachment_part']}")
         if page.get("part_title") != layout.name:
             problems.append(f"PDF page {number_}: part title {page.get('part_title')!r} differs from the form")
         # Page continuity is checked separately for the form and each attached schedule.
@@ -331,7 +335,8 @@ def parse_filing(pdf, filer=FILER):
                    "cells": dict(zip(layout.columns, texts)), "fields": dict(zip(layout.fields, texts[1:])),
                    "bbox": raw["bbox"], "crossing": raw["crossing"]}
             filled = [text for text in texts[1:] if text]
-            if not texts[0] and len(filled) == 1 and texts[1] and not extra and not raw["crossing"]:
+            if (key in SECTIONED and not texts[0] and len(filled) == 1 and texts[1] and not extra
+                    and not raw["crossing"]):
                 # An unnumbered row holding only its first text cell is a printed account or section label.
                 text = filled[0]
                 note = text.startswith("*")
@@ -411,7 +416,7 @@ def parse_filing(pdf, filer=FILER):
             "problems": problems, "labels": labels, "rows": filled}
 
 
-def row_item(parsed, row, sources):
+def row_item(parsed, row, sources, topic=TOPIC):
     """Build the catalog item, its locator and a content-independent identity for one parsed row."""
     layout = LAYOUT[(row["part"], row["schedule"])]
     where = f"Part {row['part']}" + (f" {row['schedule']}" if row["schedule"] else "")
@@ -450,7 +455,7 @@ def row_item(parsed, row, sources):
               "locator": locator if digest == parsed["sha256"] else
               {**{k: v for k, v in locator.items() if k != "bbox"}, "sha256": digest}}
              for url, sid, cid, digest in others]
-    identity = ident("item", TOPIC, "oge278e", parsed["sha256"], row["part"], row["schedule"], row["pdf_page"],
+    identity = ident("item", topic, "oge278e", parsed["sha256"], row["part"], row["schedule"], row["pdf_page"],
                      row["page_row"], row["number"])
     return identity, value, locator, primary, extra
 
@@ -516,7 +521,7 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
                 for row in first["rows"]:
                     if row["status"] != "parsed":
                         continue
-                    identity, value, locator, (_, sid, cid, _), extra = row_item(first, row, sources)
+                    identity, value, locator, (_, sid, cid, _), extra = row_item(first, row, sources, topic)
                     store.item(topic, sid, cid, value, locator, existing_id=identity, additional_references=extra)
                     saved.add(identity)
                 # Rows saved by an earlier reading that this one no longer yields are kept and reported.
