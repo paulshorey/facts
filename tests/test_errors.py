@@ -74,9 +74,12 @@ def test_redirected_diagnostics_are_refused_and_only_storage_diagnostics_is_skip
     assert 'No traceback file could be written' in failure_message('Handoff', OSError(SECRET), root, 'handoff-verify')
     assert not list((root/'storage/raw').iterdir())
     (root/'storage/diagnostics').unlink()
+    # A case-insensitive filesystem can spell the private folder differently.
+    (root/'storage/Diagnostics').mkdir(); (root/'storage/Diagnostics/trace.txt').write_text(SECRET)
     (root/'exports/diagnostics').mkdir(parents=True); (root/'exports/diagnostics/report.txt').write_text('evidence')
     manifest = handoff.load_manifest(bundle, handoff.backup(root, bundle)['snapshot'])
-    assert 'exports/diagnostics/report.txt' in {f['path'] for f in manifest['files']}
+    paths = {f['path'] for f in manifest['files']}
+    assert 'exports/diagnostics/report.txt' in paths and not [p for p in paths if p.lower().startswith('storage/diagnostics')]
 
 
 def test_postgres_migration_cli_uses_the_same_boundary(saved, monkeypatch):

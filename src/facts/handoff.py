@@ -148,7 +148,7 @@ def _backup(root, bundle):
         for folder in ['storage', 'exports', 'topics']:
             for path in sorted((root / folder).rglob('*')):
                 relative = path.relative_to(root)
-                if (path.is_relative_to(bundle) or relative.parts[:2] == ('storage', 'diagnostics')
+                if (path.is_relative_to(bundle) or [p.lower() for p in relative.parts[:2]] == ['storage', 'diagnostics']
                         or any(p in {'backups', 'locks', 'handoffs', '__pycache__'} for p in relative.parts)):
                     continue
                 if path.is_symlink():
