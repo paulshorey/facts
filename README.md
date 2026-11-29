@@ -509,8 +509,9 @@ items and follow-ups it yields name that artifact.
   `source_url`, `url`, the first of `source_urls`, or the `sources` entry named by
   `source_id`; the other `source_urls` are added as further references. An item
   that supplies none is kept without a source.
-- `datasets` entries add their `download_url` or `url` as `dataset-lead` sources,
-  with no capture or item.
+- `datasets` entries add their `download_url` or `url` as `dataset-lead` sources;
+  this step adds no capture or item. An HTTP(S) URL here that carries credentials
+  or has no host stops the import instead of being skipped.
 - `followup_queries` join the follow-up queue.
 
 Importing the same packet again adds nothing.
@@ -562,8 +563,8 @@ values use decimal arithmetic; numeric table values are stored in typed Parquet.
 # Truly read-only: no schema changes, jobs or provider calls.
 .venv/bin/facts organize --topic all --dry-run
 
-# Semantic stage limited to 100 prose items stratified by topic/import origin;
-# tables and the deterministic adaptation still cover every selected item.
+# Samples 100 prose items, stratified by topic/import origin, for new semantic
+# jobs; tables and the deterministic adaptation still cover every selected item.
 .venv/bin/facts organize --topic all --pilot --max-cost-usd 10
 
 # Resume/process the current corpus. Unchanged successful inputs use caches.
@@ -686,10 +687,12 @@ facts_snapshot='<snapshot-sha256>'
 Portable bundles default to `storage/handoffs/`. SQLite's backup API creates a
 consistent catalog snapshot; files are copied into a deduplicated object pool.
 The manifest records original relative paths, SHA-256, byte sizes and original
-table fingerprints. Prior backup directories, locks, live SQLite companions,
-hidden files and files named `.env*` or ending in `.env`, `.pem` or `.key` are
-excluded. Any other file under `storage/`, `exports/` or `topics/` is copied
-whatever it contains, so keep credentials out of those folders. Run while collection/export stages are
+table fingerprints. Skipped: `storage/diagnostics/`; folders named `backups`,
+`locks`, `handoffs` or `__pycache__`; hidden files and folders; files whose name
+contains `.sqlite` (the live catalog's companions; the catalog itself is the
+snapshot copy); and files named `.env*` or ending in `.tmp`, `.lock`, `.env`,
+`.pem` or `.key`. Every other file under `storage/`, `exports/` or `topics/` is
+copied whatever it contains, so keep credentials out of those folders. Run while collection/export stages are
 idle: changing files fail verification instead of producing a completed manifest.
 The manifest must include every catalog-referenced artifact, including historical
 records, search and extraction inputs/outputs, attempt artifacts, and raw packet
@@ -719,6 +722,8 @@ is verified against the inventory it declared.
 .venv/bin/python -m facts.audit --current --output /tmp/facts-audit.json
 .venv/bin/facts export --organized
 .venv/bin/facts-handoff backup
+# Set facts_snapshot to the digest this second backup prints, then verify it,
+# before delivering: the earlier digest names the catalog from before the refresh.
 ```
 
 `--cached-only` keeps deterministic normalization and replays saved semantic,
@@ -872,7 +877,8 @@ and this protocol does not claim provider compare-and-swap semantics.
 ### Retention
 
 Every backup adds a full catalog copy to the bundle's object pool, and every
-organized export whose content differs from an earlier one is a new folder. `prune` reports what a retention policy would
+organized export with a new snapshot ID is a new folder (an export whose
+snapshot ID already has a folder reuses it). `prune` reports what a retention policy would
 free; it deletes nothing unless `--apply` is given:
 
 ```bash
@@ -1277,7 +1283,8 @@ URLs. A refreshed PDF with a new digest retains its own citations and row IDs.
 Collection groups retained counts by earlier PDF digest in `retained_rows_by_previous_pdf`.
 
 The reader looks for saved captures of the filing at three URLs (OGE, CNBC and
-CREW; `oge278e.URLS`). Items cite the OGE capture first and the others as
+CREW; `oge278e.URLS`) and uses those that are saved, in that order. Items cite
+the first as their source (the OGE capture when it is saved) and the others as
 additional references. Captures with the same bytes confirm the file and cannot
 cross-check a reading, and the output says so in `comparison`. If a
 capture differs in bytes, each distinct PDF is parsed separately and collection
