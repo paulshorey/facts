@@ -35,7 +35,8 @@ def save_traceback(root, label, error):
             return None
         folder.mkdir(exist_ok=True, mode=0o700)
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-        path = folder / f'{stamp}-{label}-{uuid4().hex[:8]}.txt'
+        # Dot-prefixed: backups skip hidden files at any depth, so a nested root's traces stay out too.
+        path = folder / f'.{stamp}-{label}-{uuid4().hex[:8]}.txt'
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'w') as stream:
             stream.write(''.join(traceback.format_exception(error)))

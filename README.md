@@ -496,7 +496,7 @@ parts that the bucket has no lifecycle rule to expire; list and abort them with
 Both commands print the messages this project wrote, such as a changed source file
 or a mismatched receipt. Errors from drivers (PostgreSQL, S3, the filesystem) can
 carry connection details, so only their class is printed and the full traceback is
-saved to an owner-only file under `storage/diagnostics/`, which is ignored by Git
+saved to an owner-only, dot-prefixed file under `storage/diagnostics/` (list it with `ls -a`), which is ignored by Git
 and excluded from snapshots. Treat those files as private and delete them when done.
 
 Discover snapshot IDs if `latest.json` is lost:

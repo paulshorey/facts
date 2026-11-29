@@ -38,7 +38,7 @@ def test_handoff_cli_redacts_foreign_errors_into_an_owner_only_traceback(saved, 
     [saved_trace] = (root/'storage/diagnostics').iterdir()
     assert str(saved_trace) in message and SECRET in saved_trace.read_text()
     assert stat.S_IMODE(saved_trace.stat().st_mode) == 0o600
-    assert stat.S_IMODE(saved_trace.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(saved_trace.parent.stat().st_mode) == 0o700 and saved_trace.name.startswith('.')
     # Private diagnostics never enter a portable snapshot.
     manifest = handoff.load_manifest(bundle, handoff.backup(root, bundle)['snapshot'])
     assert not [f for f in manifest['files'] if 'diagnostics' in f['path']]
