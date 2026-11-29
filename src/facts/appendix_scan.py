@@ -6,6 +6,7 @@ labels, with the schedule title directly above it. Rows follow until the table
 typeface ends, across panels and page breaks. Anything the scanner cannot read
 exactly marks that schedule unresolved with a reason; nothing is guessed.
 """
+
 from dataclasses import dataclass, field
 from decimal import Decimal
 import re
@@ -13,11 +14,11 @@ import re
 import pymupdf
 
 
-PAGE_MIDDLE = 303          # Text starting left of this belongs to the left panel.
-PANEL_SHIFT = 276          # Horizontal distance between the two panels.
+PAGE_MIDDLE = 303  # Text starting left of this belongs to the left panel.
+PANEL_SHIFT = 276  # Horizontal distance between the two panels.
 PANEL_LEFT, PANEL_RIGHT = 34, 302
-FURNITURE_BOTTOM = 50      # Running heads and printed page numbers sit above this.
-FOOTER_TOP = 765           # Chapter-opening pages print their number below this.
+FURNITURE_BOTTOM = 50  # Running heads and printed page numbers sit above this.
+FOOTER_TOP = 765  # Chapter-opening pages print their number below this.
 CONTINUED = "—Continued"
 ACCOUNT_CODE = re.compile(r"\d{3}–\d{4,6}–\d–\d–\d{3}")
 ROW_CODE = re.compile(r"\d{4}|\d{6}|\d\d\.\d")
@@ -29,8 +30,10 @@ DOTS = re.compile(r"\.{2,}")
 LEADER = re.compile(r"\s*\.{2,}\s*$")
 MILLIONS = " (in millions of dollars)"
 EMPLOYMENT = "Employment Summary"
-FUNDS = re.compile(r"(Federal|Trust|Public Enterprise|Intragovernmental|Credit|Special|Revolving|Management) "
-                   r"(Funds?|Accounts?)|General Fund Receipt Accounts?")
+FUNDS = re.compile(
+    r"(Federal|Trust|Public Enterprise|Intragovernmental|Credit|Special|Revolving|Management) "
+    r"(Funds?|Accounts?)|General Fund Receipt Accounts?"
+)
 
 
 @dataclass
@@ -42,9 +45,9 @@ class Token:
 
 @dataclass
 class Line:
-    page: int               # zero-based PDF page index
+    page: int  # zero-based PDF page index
     printed: int | None
-    panel: int              # 0 left, 1 right
+    panel: int  # 0 left, 1 right
     y: float
     top: float
     bottom: float
@@ -74,7 +77,7 @@ class Schedule:
     segments: list = field(default_factory=list)
     rows: list = field(default_factory=list)
     problems: list = field(default_factory=list)
-    stack: list = field(default_factory=list)   # open section headings as (indent, text)
+    stack: list = field(default_factory=list)  # open section headings as (indent, text)
 
     @property
     def key(self):
@@ -85,8 +88,8 @@ class Schedule:
 class Scan:
     schedules: list
     printed_pages: set
-    page_numbers: list      # printed number of each PDF page, None where none is printed
-    openings: set           # indexes of pages numbered at the foot, as chapter openings are
+    page_numbers: list  # printed number of each PDF page, None where none is printed
+    openings: set  # indexes of pages numbered at the foot, as chapter openings are
 
 
 def _page_lines(page, index):
@@ -100,8 +103,17 @@ def _page_lines(page, index):
             x, y = spans[0]["origin"]
             # Brackets around deleted language are set in another face; skip them for the line's style.
             styled = [s for s in spans if s["text"].strip() not in ("[", "]")] or spans
-            raw.append((x, y, line["bbox"], "".join(s["text"] for s in line["spans"]).strip(),
-                        styled[0]["font"], max(s["size"] for s in styled), bool(styled[0]["flags"] & 16)))
+            raw.append(
+                (
+                    x,
+                    y,
+                    line["bbox"],
+                    "".join(s["text"] for s in line["spans"]).strip(),
+                    styled[0]["font"],
+                    max(s["size"] for s in styled),
+                    bool(styled[0]["flags"] & 16),
+                )
+            )
     printed, footed, heads, panels = None, False, [], ([], [])
     for x, y, box, text, font, size, bold in raw:
         if y < FURNITURE_BOTTOM or y > FOOTER_TOP:
@@ -184,7 +196,7 @@ class _Context:
         self.heads = heads
         self.bureau = self.fund = self.account = None
         self.bureau_page = None
-        self.last = None        # (kind, line) of the previous heading line, for wrapped titles
+        self.last = None  # (kind, line) of the previous heading line, for wrapped titles
 
     def see(self, line):
         text = line.text
@@ -245,16 +257,21 @@ class _Table:
         self.edges = [t.x1 for t in column_tokens]
         # Labels and their dot leaders end left of the first fiscal column heading.
         self.label_end = column_tokens[0].x0 - 3 if column_tokens else None
-        self.heading = None     # a section heading still wrapping onto the next line
+        self.heading = None  # a section heading still wrapping onto the next line
         self.pending = None
         self.segment = None
         self.open_segment(header, title_top, own_header=True)
 
     def open_segment(self, line, top, own_header):
         left = PANEL_LEFT + PANEL_SHIFT * line.panel
-        self.segment = {"printed_page": line.printed, "page_index": line.page, "panel": line.panel,
-                        "bbox": [left, round(top, 1), left + PANEL_RIGHT - PANEL_LEFT, round(line.bottom, 1)],
-                        "own_header": own_header, "rows": 0}
+        self.segment = {
+            "printed_page": line.printed,
+            "page_index": line.page,
+            "panel": line.panel,
+            "bbox": [left, round(top, 1), left + PANEL_RIGHT - PANEL_LEFT, round(line.bottom, 1)],
+            "own_header": own_header,
+            "rows": 0,
+        }
         self.schedule.segments.append(self.segment)
         if line.printed is None:
             self.fail("no printed page number")
@@ -344,9 +361,16 @@ class _Table:
             # Outdenting closes a nested section; the top section also covers its own totals.
             stack[:] = [stack[0], *(h for h in stack[1:] if h[0] < x)]
         path = [h for indent, h in stack if indent < x or indent == stack[0][0]]
-        self.schedule.rows.append({"code": code, "label": LEADER.sub("", source_label),
-                                   "source_label": source_label, "headings": path, "cells": cells,
-                                   "segment": len(self.schedule.segments) - 1})
+        self.schedule.rows.append(
+            {
+                "code": code,
+                "label": LEADER.sub("", source_label),
+                "source_label": source_label,
+                "headings": path,
+                "cells": cells,
+                "segment": len(self.schedule.segments) - 1,
+            }
+        )
         self.segment["rows"] += 1
 
     def _section(self, x, text):
@@ -408,8 +432,14 @@ def scan(pdf):
             continued = title.endswith(CONTINUED)
             name = title.removesuffix(CONTINUED)
             if continued:
-                opening = next((s for s in reversed(schedules) if s.account_code == code
-                                and s.schedule.removesuffix(MILLIONS) == name), None)
+                opening = next(
+                    (
+                        s
+                        for s in reversed(schedules)
+                        if s.account_code == code and s.schedule.removesuffix(MILLIONS) == name
+                    ),
+                    None,
+                )
                 if opening is None:
                     schedule = Schedule(code, title, columns, None, None, None)
                     schedules.append(schedule)
@@ -422,8 +452,7 @@ def scan(pdf):
                 if columns != schedule.columns:
                     table.fail("fiscal columns change at continuation")
             else:
-                schedule = Schedule(code, title, columns, context.bureau_name(), context.fund,
-                                    context.account)
+                schedule = Schedule(code, title, columns, context.bureau_name(), context.fund, context.account)
                 schedules.append(schedule)
                 table = _Table(schedule, line, column_tokens, top)
                 if schedule.key in by_key:
@@ -454,8 +483,12 @@ def scan(pdf):
         table.close()
     for schedule in schedules:
         _finish(schedule)
-    return Scan(schedules, {line.printed for line in lines if line.printed is not None},
-                [n for n, _ in numbers], {i for i, (_, footed) in enumerate(numbers) if footed})
+    return Scan(
+        schedules,
+        {line.printed for line in lines if line.printed is not None},
+        [n for n, _ in numbers],
+        {i for i, (_, footed) in enumerate(numbers) if footed},
+    )
 
 
 def _finish(schedule):
@@ -472,6 +505,13 @@ def _finish(schedule):
 def comparable(schedule):
     """Everything two official copies must agree on; PDF page indexes are excluded."""
     segments = [{k: v for k, v in s.items() if k != "page_index"} for s in schedule.segments]
-    return {"account_code": schedule.account_code, "schedule": schedule.schedule, "columns": schedule.columns,
-            "bureau": schedule.bureau, "fund": schedule.fund, "account": schedule.account,
-            "segments": segments, "rows": schedule.rows}
+    return {
+        "account_code": schedule.account_code,
+        "schedule": schedule.schedule,
+        "columns": schedule.columns,
+        "bureau": schedule.bureau,
+        "fund": schedule.fund,
+        "account": schedule.account,
+        "segments": segments,
+        "rows": schedule.rows,
+    }

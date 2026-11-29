@@ -15,6 +15,7 @@ def sample_pdf(page_number, last=8, omit_last=False, shift_columns=False):
     with pymupdf.open() as doc:
         for _ in range(page_number):
             page = doc.new_page(width=612, height=792)
+
         def put(x, y, text):
             page.insert_text((x, y), text, fontsize=5)
 
@@ -47,16 +48,20 @@ def pilot(tmp_path, monkeypatch):
     with closing(store.db), store.db:
         sid = store.source(appendix.TOPIC, appendix.VOLUME)
         store.capture(sid, "direct_http", sample_pdf(25), "", {})
+
     def download(_):
         return sample_pdf(7), "sample chapter", {"format": "pdf"}, 200
+
     monkeypatch.setattr(appendix, "retrieve", download)
     return tmp_path
 
 
 def test_replay_and_evidence(pilot, monkeypatch):
     result = appendix.run(pilot, collect=True)
+
     def offline(_):
         pytest.fail("Replaying retained sources requested the network")
+
     monkeypatch.setattr(appendix, "retrieve", offline)
     assert result == appendix.run(pilot) == appendix.run(pilot, collect=True)
     rows = result["rows"]
@@ -65,7 +70,7 @@ def test_replay_and_evidence(pilot, monkeypatch):
     assert [c["millions_usd"] for c in rows[0]["cells"]] == [-1, None, 8]
     assert "FY2027 estimate" in appendix.report(result)
     with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
-        items = [json.loads(raw) for raw, in db.execute("SELECT payload FROM items")]
+        items = [json.loads(raw) for (raw,) in db.execute("SELECT payload FROM items")]
         assert len(items) == 63
         assert all([r["locator"]["pdf_page"] for r in item["references"]] == [25, 7] for item in items)
         observed = [adapt_item(item) for item in items]
@@ -78,19 +83,33 @@ def test_replay_and_evidence(pilot, monkeypatch):
 def test_cell_saved_by_another_command_is_not_saved_twice(pilot, expression, added):
     # --chapters saves the same cell with panel bounds, so its identity differs from this command's.
     code = appendix.ROW_CODES[0]
-    locator = {"type": "pdf_schedule_cell", "printed_page": 19, "pdf_page": 25, "account_code": appendix.ACCOUNT,
-               "schedule": appendix.SCHEDULE, "row": code, "column": "2027 est.", "bbox": [310, 338, 578, 691]}
+    locator = {
+        "type": "pdf_schedule_cell",
+        "printed_page": 19,
+        "pdf_page": 25,
+        "account_code": appendix.ACCOUNT,
+        "schedule": appendix.SCHEDULE,
+        "row": code,
+        "column": "2027 est.",
+        "bbox": [310, 338, 578, 691],
+    }
     store = Store(pilot)
     with closing(store.db), store.db:
         sid, cid = store.db.execute("SELECT source, id FROM captures").fetchone()
         earlier = store.item(appendix.TOPIC, sid, cid, {"kind": "statistic", "original_text": expression}, locator)
+
     def items():
         with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
             return dict(db.execute("SELECT id, payload FROM items"))
+
     def stored():
         with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
-            rows = db.execute("SELECT count(*) FROM sources").fetchone() + db.execute("SELECT count(*) FROM captures").fetchone()
+            rows = (
+                db.execute("SELECT count(*) FROM sources").fetchone()
+                + db.execute("SELECT count(*) FROM captures").fetchone()
+            )
         return rows, sorted(p.name for p in (pilot / "storage/objects").rglob("*") if p.is_file())
+
     before, held = items(), stored()
     if added:
         appendix.run(pilot, collect=True)
@@ -98,7 +117,7 @@ def test_cell_saved_by_another_command_is_not_saved_twice(pilot, expression, add
     else:
         with pytest.raises(ValueError, match=f"row {code}, 2027 est.: saved 9, read 8"):
             appendix.run(pilot, collect=True)
-        assert stored() == held     # the chapter fetched for this run is not kept either
+        assert stored() == held  # the chapter fetched for this run is not kept either
     after = items()
     assert len(after) == 1 + added and after[earlier] == before[earlier]
     cells = [json.loads(raw)["references"][0]["locator"] for raw in after.values()]
@@ -121,8 +140,10 @@ def adjacent_pdf(page_number, panels, *, wrong_header=False, different=False):
             page = doc.new_page(width=612, height=792)
         for index, panel in enumerate(panels):
             offset = panel.x_offset
+
             def put(x, y, text):
                 page.insert_text((x + offset, y), text, fontsize=5)
+
             for y, schedule, row, label in (
                 (150, appendix.OBJECTS, "99.9", "Total new obligations"),
                 (320, appendix.EMPLOYMENT, "1001", "Direct civilian full-time equivalent employment"),
@@ -145,16 +166,23 @@ def adjacent_pdf(page_number, panels, *, wrong_header=False, different=False):
 
 @pytest.mark.parametrize("fault", [None, "account", "value"])
 def test_adjacent_accounts_never_borrow_cells(pilot, monkeypatch, fault):
-    panels = tuple(appendix.Panel("Agency", name, code, 20, offset, (141, 189), (311, 360), "99.9")
-                   for name, code, offset in [("Left", "A-0100", 0), ("Right", "B-0100", 276)])
+    panels = tuple(
+        appendix.Panel("Agency", name, code, 20, offset, (141, 189), (311, 360), "99.9")
+        for name, code, offset in [("Left", "A-0100", 0), ("Right", "B-0100", 276)]
+    )
     monkeypatch.setattr(appendix, "PANELS", panels)
     store = Store(pilot)
     with closing(store.db), store.db:
         sid = store.source(appendix.TOPIC, appendix.VOLUME)
         store.capture(sid, "direct_http", adjacent_pdf(26, panels), "", {})
         sid = store.source(appendix.TOPIC, appendix.CHAPTER)
-        store.capture(sid, "direct_http", adjacent_pdf(8, panels, wrong_header=fault=="account",
-                                                       different=fault=="value"), "", {})
+        store.capture(
+            sid,
+            "direct_http",
+            adjacent_pdf(8, panels, wrong_header=fault == "account", different=fault == "value"),
+            "",
+            {},
+        )
     if fault:
         with pytest.raises(ValueError):
             appendix.run(pilot, True, neighboring=True)
@@ -165,7 +193,7 @@ def test_adjacent_accounts_never_borrow_cells(pilot, monkeypatch, fault):
     assert result == appendix.run(pilot, True, neighboring=True)
     assert [t["rows"][0]["cells"][2]["value"] for t in result["tables"]] == [2, 2, 102, 102]
     with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
-        items = [json.loads(raw) for raw, in db.execute("SELECT payload FROM items")]
+        items = [json.loads(raw) for (raw,) in db.execute("SELECT payload FROM items")]
     assert len(items) == 12
     for item in items:
         refs = item["references"]
@@ -247,7 +275,7 @@ def test_house_schedule_continuation(pilot, monkeypatch, fault):
     assert rows[1]["headings"] == ["Direct obligations:"]
     assert [c["value"] for c in rows[0]["cells"]] == [52, 53, 54]
     with closing(sqlite3.connect(pilot / "storage/catalog.sqlite")) as db:
-        items = [json.loads(raw) for raw, in db.execute("SELECT payload FROM items")]
+        items = [json.loads(raw) for (raw,) in db.execute("SELECT payload FROM items")]
     assert len(items) == 39
     continued = next(i for i in items if i["references"][0]["locator"]["row"] == "11.9")
     locators = [r["locator"] for r in continued["references"]]
@@ -259,16 +287,30 @@ def test_repeated_financing_header_preserves_section_and_checks_account():
     box = pymupdf.Rect(34, 73, 302, 148)
     with pymupdf.open() as doc:
         page = doc.new_page()
-        for x, y, text in [(60, 80, "Program and Financing-Continued"),
-                           (36, 100, "Identification code Senate"), (58, 115, "Budget authority:"),
-                           (36, 133, "1100"), (70, 133, "Appropriation")]:
+        for x, y, text in [
+            (60, 80, "Program and Financing-Continued"),
+            (36, 100, "Identification code Senate"),
+            (58, 115, "Budget authority:"),
+            (36, 133, "1100"),
+            (70, 133, "Appropriation"),
+        ]:
             page.insert_text((x, y), text, fontsize=5)
         for i, column in enumerate(appendix.COLUMNS):
-            page.insert_text((208 + 33*i, 100), column, fontsize=5)
-            page.insert_text((223 + 33*i, 133), str(i+1), fontsize=5)
+            page.insert_text((208 + 33 * i, 100), column, fontsize=5)
+            page.insert_text((223 + 33 * i, 133), str(i + 1), fontsize=5)
+
         def read(account):
-            return appendix.parse_table(page, box, 0, "Program and Financing-Continued", account, ["1100"],
-                                        inherited=[(51.8, "Budgetary resources:")], close_sections=True)
+            return appendix.parse_table(
+                page,
+                box,
+                0,
+                "Program and Financing-Continued",
+                account,
+                ["1100"],
+                inherited=[(51.8, "Budgetary resources:")],
+                close_sections=True,
+            )
+
         assert read("Senate")[0]["headings"] == ["Budgetary resources:", "Budget authority:"]
         with pytest.raises(ValueError, match="account"):
             read("House")
@@ -286,6 +328,7 @@ def senate_pdf(page_offset):
         def panel(page, dx, y, title, codes, headings, label="Example"):
             def put(x, baseline, text):
                 page.insert_text((dx + x, baseline), text, fontsize=5, fontname="Fixture")
+
             put(80, y, title)
             put(36, y + 10, "Identification code " + account)
             for x, column in zip((208, 244, 277), appendix.COLUMNS):
@@ -302,12 +345,23 @@ def senate_pdf(page_offset):
                     put(x, y, value)
 
         panel(opening, 276, 640, appendix.SCHEDULE, "0001 1000 1011 1021 1070", [(51.8, "Budgetary resources:")])
-        panel(following, 0, 81, "Program and Financing—Continued",
-              "1100 1900 1930 1941 3000 3010 3011 3020 3040 3041 3050 3100 3200 "
-              "4000 4010 4011 4020 4033 4040 4052 4070 4080 4180 4190",
-              [(57.8, "Budget authority:"), (63.8, "Appropriations, discretionary:")])
-        panel(following, 0, 480, appendix.OBJECTS, "11.1 11.3 11.5 11.9 12.1 23.1 23.2 25.1 25.3 25.4 26.0 31.0 32.0 99.9",
-              [(51.8, "Direct obligations:")])
+        panel(
+            following,
+            0,
+            81,
+            "Program and Financing—Continued",
+            "1100 1900 1930 1941 3000 3010 3011 3020 3040 3041 3050 3100 3200 "
+            "4000 4010 4011 4020 4033 4040 4052 4070 4080 4180 4190",
+            [(57.8, "Budget authority:"), (63.8, "Appropriations, discretionary:")],
+        )
+        panel(
+            following,
+            0,
+            480,
+            appendix.OBJECTS,
+            "11.1 11.3 11.5 11.9 12.1 23.1 23.2 25.1 25.3 25.4 26.0 31.0 32.0 99.9",
+            [(51.8, "Direct obligations:")],
+        )
         panel(following, 0, 664, appendix.EMPLOYMENT, "1001", [], "Direct civilian full-time equivalent employment")
         return doc.tobytes()
 
@@ -321,10 +375,12 @@ def test_senate_collector_links_continued_appropriation_to_both_pages(tmp_path):
     appendix.run(tmp_path, collect=True, senate=True)
     with closing(sqlite3.connect(tmp_path / "storage/catalog.sqlite")) as db:
         assert db.execute("SELECT count(*) FROM items").fetchone()[0] == 132
-        payload, = db.execute("""SELECT payload FROM items
+        (payload,) = db.execute("""SELECT payload FROM items
             WHERE json_extract(payload,'$.references[0].locator.row')='1100'
               AND json_extract(payload,'$.references[0].locator.column')='2026 est.'""").fetchone()
     item = json.loads(payload)
     assert item["data"]["hierarchy"] == ["Budgetary resources:", "Budget authority:", "Appropriations, discretionary:"]
     assert [(r["url"], r["locator"]["printed_page"], r["locator"]["pdf_page"]) for r in item["references"]] == [
-        (appendix.VOLUME, 22, 28), (appendix.CHAPTER, 22, 10)]
+        (appendix.VOLUME, 22, 28),
+        (appendix.CHAPTER, 22, 10),
+    ]

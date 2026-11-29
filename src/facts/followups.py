@@ -6,6 +6,7 @@ a saved search or cataloged source already covers. ``rank`` is deterministic and
 only; nothing is deleted. ``discovery followups`` promotes from the top and records
 every row's disposition in ``followup_rankings``.
 """
+
 from __future__ import annotations
 
 import json
@@ -28,21 +29,31 @@ PER_SOURCE = 2
 # next batch, by which time the first search may have answered it.
 BATCH_OVERLAP = 0.5
 
-DISPOSITIONS = ("candidate", "duplicate", "needs_source_context", "restates_topic", "already_searched", "cataloged_source")
+DISPOSITIONS = (
+    "candidate",
+    "duplicate",
+    "needs_source_context",
+    "restates_topic",
+    "already_searched",
+    "cataloged_source",
+)
 # Share of a query's words that are the topic's own title/request words (periods and
 # numbers aside) at which it only asks the topic's question again.
 RESTATES_TOPIC = 0.6
 
 # Request phrasing that says nothing about the subject.
-FILLER = GENERIC_STOPWORDS | set("""find search identify obtain retrieve locate look get determine clarify confirm verify check
+FILLER = GENERIC_STOPWORDS | set(
+    """find search identify obtain retrieve locate look get determine clarify confirm verify check
 recover collect fetch provide list show need what which who whom whose when where why how much many do does did can could
 would should if whether any all each other also more such about regarding concerning into than then there these those
 details detail detailed information info full complete exact specific text contents content named referenced mentioned
-related including include e g i etc vs via per not no""".split())
+related including include e g i etc vs via per not no""".split()
+)
 
 # The query points at the chunk it came from ("this table", "the truncated sentence",
 # "blank in the excerpt"). A web search cannot resolve that; re-reading the source can.
-SOURCE_CONTEXT = re.compile(r"""
+SOURCE_CONTEXT = re.compile(
+    r"""
     \b(?:truncat\w*|cut[ -]off|garbled|illegible|unreadable|redacted\ in)\b
   | \b(?:supplied|provided|given|present|current|above|preceding|following|previous|next)\ (?:text|fragment|chunk|excerpt|snippet|passage|page|pages|section|table|schedule)\b
   | \b(?:this|the)\ (?:excerpt|fragment|chunk|snippet|passage|supplied|source\ text)\b
@@ -58,19 +69,30 @@ SOURCE_CONTEXT = re.compile(r"""
   | \b(?:confirm|clarify|verify|determine|identify)\ (?:the\ )?(?:units?|scale|fiscal\ years?|columns?)\b
   | \b(?:numeric|unlabeled|unlabelled)\ columns\b | \bin\ the\ table\b
   | \bpages?\ \d+ | \bno\ (?:content|line-item|relevant|topic)\b
-""", re.I | re.X)
+""",
+    re.I | re.X,
+)
 # Cell lookups in a schedule ("line 3050", "codes 3010 and 3020", "object class 21.0").
-TABLE_CELL = re.compile(r"\b(?:lines?|line\ items?|codes?|rows?|columns?|items?|entry|entries|transactions?|accounts?|object\ class(?:es)?|object\ classification\ lines?)\ \(?\#?\d[\d.]*\b", re.I | re.X)
+TABLE_CELL = re.compile(
+    r"\b(?:lines?|line\ items?|codes?|rows?|columns?|items?|entry|entries|transactions?|accounts?|object\ class(?:es)?|object\ classification\ lines?)\ \(?\#?\d[\d.]*\b",
+    re.I | re.X,
+)
 
-DOCUMENT_WORDS = re.compile(r"\b(?:reports?|datasets?|databases?|data\ sets?|tables?|appendix|appendices|letters?|memos?|memorandum|filings?|forms?|testimony|transcripts?|audits?|rules?|orders?|bills?|acts?|statutes?|justifications?|publications?|stud(?:y|ies)|surveys?|spreadsheets?|workbooks?|outlook|baseline|scorecards?|estimates?|disclosures?|complaints?|indictments?|contracts?|dockets?|rulings?|opinions?|registers?|registry|statements?|releases?|dashboards?|series|bulletins?)\b", re.I)
-IDENTIFIER = re.compile(r"""
+DOCUMENT_WORDS = re.compile(
+    r"\b(?:reports?|datasets?|databases?|data\ sets?|tables?|appendix|appendices|letters?|memos?|memorandum|filings?|forms?|testimony|transcripts?|audits?|rules?|orders?|bills?|acts?|statutes?|justifications?|publications?|stud(?:y|ies)|surveys?|spreadsheets?|workbooks?|outlook|baseline|scorecards?|estimates?|disclosures?|complaints?|indictments?|contracts?|dockets?|rulings?|opinions?|registers?|registry|statements?|releases?|dashboards?|series|bulletins?)\b",
+    re.I,
+)
+IDENTIFIER = re.compile(
+    r"""
     \b[A-Z]{2,6}-\d{2,4}-\d{2,6}[A-Z]*\b            # GAO-25-107743
   | \bH\.?\ ?R\.?\ ?\d+\b | \bS\.\ ?\d{2,5}\b | \bP(?:ublic|ub)?\.?\ ?L(?:aw)?\.?\ ?\d+[-–]\d+\b
   | \b(?:Form|Schedule|Table|Exhibit|Release|Circular|Order|Publication|Report|Docket|Case)\ (?:No\.?\ )?[A-Z]?-?\d[\w.-]*\b
   | \b\d{3}-\d{4}(?:-\d)?\b                          # Treasury account 097-0803
   | \b\d+\ (?:U\.S\.C\.|CFR|F\.R\.|Fed\.\ Reg\.)\ ?§?\ ?\d+ | \bsec(?:tion|s)?\.?\ \d+[A-Za-z]?\b
   | \bExecutive\ Order\ \d+\b | \bNo\.\ ?\d[\w-]+\b | https?://\S+
-""", re.X)
+""",
+    re.X,
+)
 ACRONYM = re.compile(r"\b[A-Z][A-Z&]{1,6}\b")
 GENERIC_ACRONYMS = {"US", "USA", "FY", "CEO", "II", "III", "IV", "PDF", "USD"}
 PROPER = re.compile(r"(?<![.?!:]\s)(?<!^)\b[A-Z][a-z]+(?:\s+(?:of|the|and|for|on)\s+[A-Z][a-z]+|\s+[A-Z][a-z]+)+")
@@ -83,7 +105,14 @@ def words(text):
     """Distinguishing words of a query or title: case-folded, without request phrasing."""
     found = re.findall(r"[^\W_]+(?:[.\-/][^\W_]+)*", text.casefold().replace("’", "'").replace("'s ", " "))
     # Plurals fold together so "estimates by economists" repeats "economist estimate".
-    found = (w[:-3] + "y" if len(w) > 4 and w.endswith("ies") else w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in found)
+    found = (
+        w[:-3] + "y"
+        if len(w) > 4 and w.endswith("ies")
+        else w[:-1]
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss")
+        else w
+        for w in found
+    )
     return frozenset(w for w in found if w not in FILLER and (len(w) > 1 or w.isdigit()))
 
 
@@ -94,6 +123,7 @@ class _Weights:
     justification FY 2027" / "CDC budget justification FY 2027"); the rare word is the
     lead. Weighting by rarity keeps those apart and still joins rewordings.
     """
+
     def __init__(self, word_sets):
         self.total = len(word_sets) + 1
         self.count = defaultdict(int)
@@ -130,7 +160,9 @@ def specificity(query):
         reasons["document_type"] = 1
     if IDENTIFIER.search(query):
         reasons["identifier"] = 2
-    names = {m.group() for m in ACRONYM.finditer(query)} - GENERIC_ACRONYMS | {m.group() for m in PROPER.finditer(query)}
+    names = {m.group() for m in ACRONYM.finditer(query)} - GENERIC_ACRONYMS | {
+        m.group() for m in PROPER.finditer(query)
+    }
     if names:
         reasons["named"] = min(2, len(names))
     if PERIOD.search(query):
@@ -152,6 +184,7 @@ class _Index:
     among all stored words, and all of its words among the stored key words, therefore
     finds every match without walking the long lists of common words.
     """
+
     def __init__(self, weights, threshold, either=True):
         self.weights, self.threshold, self.either = weights, threshold, either
         self.postings, self.keyed, self.entries = defaultdict(list), defaultdict(list), []
@@ -208,10 +241,16 @@ def rank(db, topic):
     entry per group of near-duplicate queries, ordered for promotion, and ``rows`` one
     entry per stored follow-up.
     """
-    stored = db.execute("""SELECT f.rowid, f.query, f.origin, c.source FROM followups f
+    stored = db.execute(
+        """SELECT f.rowid, f.query, f.origin, c.source FROM followups f
         LEFT JOIN extraction_jobs j ON j.id=f.origin LEFT JOIN captures c ON c.id=j.capture
-        WHERE f.topic=? ORDER BY f.rowid""", (topic,)).fetchall()
-    rows = [{"rowid": r[0], "query": r[1], "origin_source": r[3] or r[2] or f"row:{r[0]}", "words": words(r[1])} for r in stored]
+        WHERE f.topic=? ORDER BY f.rowid""",
+        (topic,),
+    ).fetchall()
+    rows = [
+        {"rowid": r[0], "query": r[1], "origin_source": r[3] or r[2] or f"row:{r[0]}", "words": words(r[1])}
+        for r in stored
+    ]
 
     weights = _Weights([row["words"] for row in rows])
     # Near-duplicate clusters. Each query joins the cluster whose first query it repeats
@@ -232,16 +271,25 @@ def rank(db, topic):
     vocabulary = words(f"{definition.get('title', '')} {definition.get('request', '')}")
     # Ordered, so equal matches always cite the same search or source.
     searched = _Index(weights, SEARCHED_OVERLAP)
-    for sid, family, query in db.execute("SELECT s.id, s.family, q.value FROM searches s, json_each(s.payload,'$.search_queries') q WHERE s.topic=? ORDER BY s.id, q.key", (topic,)):
+    for sid, family, query in db.execute(
+        "SELECT s.id, s.family, q.value FROM searches s, json_each(s.payload,'$.search_queries') q WHERE s.topic=? ORDER BY s.id, q.key",
+        (topic,),
+    ):
         if isinstance(query, str):
             searched.add((sid, family, query), words(query))
     cataloged = _Index(weights, CATALOGED_OVERLAP, either=False)
-    for sid, title in db.execute("SELECT s.id, s.title FROM sources s JOIN topic_sources t ON t.source=s.id WHERE t.topic=? AND s.title!='' GROUP BY s.id ORDER BY s.id", (topic,)):
+    for sid, title in db.execute(
+        "SELECT s.id, s.title FROM sources s JOIN topic_sources t ON t.source=s.id WHERE t.topic=? AND s.title!='' GROUP BY s.id ORDER BY s.id",
+        (topic,),
+    ):
         cataloged.add(sid, words(title))
 
     clusters = []
     for anchor, indexes in members.items():
-        scored = sorted(((specificity(rows[i]["query"]), i) for i in indexes), key=lambda x: (-x[0][0], len(rows[x[1]]["query"]), x[1]))
+        scored = sorted(
+            ((specificity(rows[i]["query"]), i) for i in indexes),
+            key=lambda x: (-x[0][0], len(rows[x[1]]["query"]), x[1]),
+        )
         (points, reasons), lead = scored[0]
         sources = sorted({rows[i]["origin_source"] for i in indexes})
         disposition, evidence = "candidate", {}
@@ -249,7 +297,16 @@ def rank(db, topic):
             query, tokens = rows[i]["query"], rows[i]["words"]
             score, hit = searched.best(tokens, weights.same_search)
             if hit:
-                disposition, evidence = "already_searched", {"search_id": hit[0], "family": hit[1], "search_query": hit[2], "overlap": round(score, 2), "followup": query}
+                disposition, evidence = (
+                    "already_searched",
+                    {
+                        "search_id": hit[0],
+                        "family": hit[1],
+                        "search_query": hit[2],
+                        "overlap": round(score, 2),
+                        "followup": query,
+                    },
+                )
                 break
         if disposition == "candidate":
             context = SOURCE_CONTEXT.search(rows[lead]["query"]) or TABLE_CELL.search(rows[lead]["query"])
@@ -273,10 +330,24 @@ def rank(db, topic):
                 disposition, evidence = "cataloged_source", {"source_id": hit, "overlap": round(score, 2)}
         # Independent suggestions outweigh wording: two sources → +2, four → +4.
         value = round(2 * math.log2(len(sources)) + points, 3)
-        clusters.append({"cluster": f"{topic}:{rows[anchor]['rowid']}", "query": rows[lead]["query"], "rowid": rows[lead]["rowid"],
-                         "disposition": disposition, "score": value, "sources": len(sources), "size": len(indexes),
-                         "specificity": reasons, "evidence": evidence, "origin_sources": sources, "members": indexes, "lead": lead,
-                         "words": rows[lead]["words"], "identifiers": frozenset(m.group().casefold() for m in IDENTIFIER.finditer(rows[lead]["query"]))})
+        clusters.append(
+            {
+                "cluster": f"{topic}:{rows[anchor]['rowid']}",
+                "query": rows[lead]["query"],
+                "rowid": rows[lead]["rowid"],
+                "disposition": disposition,
+                "score": value,
+                "sources": len(sources),
+                "size": len(indexes),
+                "specificity": reasons,
+                "evidence": evidence,
+                "origin_sources": sources,
+                "members": indexes,
+                "lead": lead,
+                "words": rows[lead]["words"],
+                "identifiers": frozenset(m.group().casefold() for m in IDENTIFIER.finditer(rows[lead]["query"])),
+            }
+        )
     clusters.sort(key=lambda c: (c["disposition"] != "candidate", -c["score"], -c["sources"], -c["size"], c["rowid"]))
     position = 0
     for cluster in clusters:
@@ -288,12 +359,26 @@ def rank(db, topic):
     for cluster in clusters:
         for i in cluster["members"]:
             representative = i == cluster["lead"]
-            output.append({"rowid": rows[i]["rowid"], "query": rows[i]["query"], "cluster": cluster["cluster"],
-                           "disposition": cluster["disposition"] if representative or cluster["disposition"] != "candidate" else "duplicate",
-                           "representative": representative, "score": cluster["score"],
-                           "rank": cluster["rank"] if representative else None,
-                           "evidence": {**cluster["evidence"], "sources": cluster["sources"], "cluster_size": cluster["size"],
-                                        "specificity": cluster["specificity"], "representative_query": cluster["query"]}})
+            output.append(
+                {
+                    "rowid": rows[i]["rowid"],
+                    "query": rows[i]["query"],
+                    "cluster": cluster["cluster"],
+                    "disposition": cluster["disposition"]
+                    if representative or cluster["disposition"] != "candidate"
+                    else "duplicate",
+                    "representative": representative,
+                    "score": cluster["score"],
+                    "rank": cluster["rank"] if representative else None,
+                    "evidence": {
+                        **cluster["evidence"],
+                        "sources": cluster["sources"],
+                        "cluster_size": cluster["size"],
+                        "specificity": cluster["specificity"],
+                        "representative_query": cluster["query"],
+                    },
+                }
+            )
     for cluster in clusters:
         del cluster["members"], cluster["lead"]
     return {"topic": topic, "version": VERSION, "rows": output, "clusters": clusters}
@@ -314,42 +399,73 @@ def select(clusters, limit, per_source=PER_SOURCE):
         tokens = cluster["words"]
         # A lead suggested by several sources is limited only when all of them are spent.
         spent = all(used[s] >= per_source for s in cluster["origin_sources"])
-        repeats = any(cluster["identifiers"] & other["identifiers"] or
-                      (min(len(tokens), len(other["words"])) >= 3 and len(tokens & other["words"]) / min(len(tokens), len(other["words"])) >= BATCH_OVERLAP)
-                      for other in chosen)
+        repeats = any(
+            cluster["identifiers"] & other["identifiers"]
+            or (
+                min(len(tokens), len(other["words"])) >= 3
+                and len(tokens & other["words"]) / min(len(tokens), len(other["words"])) >= BATCH_OVERLAP
+            )
+            for other in chosen
+        )
         if spent or repeats:
             held.append(cluster)
             continue
         for source in cluster["origin_sources"]:
             used[source] += 1
         chosen.append(cluster)
-    return chosen + held[:max(0, limit - len(chosen))]
+    return chosen + held[: max(0, limit - len(chosen))]
 
 
 def summary(ranking):
     counts = defaultdict(int)
     for row in ranking["rows"]:
         counts[row["disposition"]] += 1
-    return {"topic": ranking["topic"], "version": ranking["version"], "followups": len(ranking["rows"]),
-            "clusters": len(ranking["clusters"]), "rows_by_disposition": dict(sorted(counts.items())),
-            "candidate_clusters": sum(c["disposition"] == "candidate" for c in ranking["clusters"])}
+    return {
+        "topic": ranking["topic"],
+        "version": ranking["version"],
+        "followups": len(ranking["rows"]),
+        "clusters": len(ranking["clusters"]),
+        "rows_by_disposition": dict(sorted(counts.items())),
+        "candidate_clusters": sum(c["disposition"] == "candidate" for c in ranking["clusters"]),
+    }
 
 
 def preview(db, topic, limit=25):
     """What the next promotion would take, without writing anything."""
     ranking = rank(db, topic)
-    return {**summary(ranking), "next": [{k: c[k] for k in ("rank", "score", "sources", "size", "query", "specificity")}
-                                         for c in select(ranking["clusters"], limit)]}
+    return {
+        **summary(ranking),
+        "next": [
+            {k: c[k] for k in ("rank", "score", "sources", "size", "query", "specificity")}
+            for c in select(ranking["clusters"], limit)
+        ],
+    }
 
 
 def record(db, ranking, updated):
     """Store each follow-up's disposition beside the queue. The queue itself is not edited."""
     from .core import dumps
+
     db.execute("""CREATE TABLE IF NOT EXISTS followup_rankings (
         topic TEXT NOT NULL, query TEXT NOT NULL, cluster TEXT NOT NULL, representative INTEGER NOT NULL,
         disposition TEXT NOT NULL, score REAL NOT NULL, rank INTEGER, evidence TEXT NOT NULL,
         version TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(topic,query))""")
     db.execute("DELETE FROM followup_rankings WHERE topic=?", (ranking["topic"],))
-    db.executemany("INSERT INTO followup_rankings VALUES (?,?,?,?,?,?,?,?,?,?)", [
-        (ranking["topic"], r["query"], r["cluster"], int(r["representative"]), r["disposition"], r["score"], r["rank"],
-         dumps(r["evidence"]), ranking["version"], updated) for r in ranking["rows"]])
+    db.executemany(
+        "INSERT INTO followup_rankings VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                ranking["topic"],
+                r["query"],
+                r["cluster"],
+                int(r["representative"]),
+                r["disposition"],
+                r["score"],
+                r["rank"],
+                dumps(r["evidence"]),
+                ranking["version"],
+                updated,
+            )
+            for r in ranking["rows"]
+        ],
+    )

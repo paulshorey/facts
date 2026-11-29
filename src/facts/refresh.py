@@ -10,6 +10,7 @@ attributed to the edition in ``edition_members``.
 yet. ``open_edition`` writes locally without any network request. ``run_searches`` is the
 paid step and needs an explicit limit.
 """
+
 from __future__ import annotations
 
 import concurrent.futures as futures
@@ -20,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import core, topic_config
 from .runtime import exclusive_writer
 
-REFETCH_LIMIT = 25      # sources fetched again per run unless a limit is given
+REFETCH_LIMIT = 25  # sources fetched again per run unless a limit is given
 SEARCH_RUN_ATTEMPTS = 3  # tries of one search run before it is left failed
 CUTOFF_SENTENCE = re.compile(r"\s*Evidence cutoff (\d{4}-\d{2}-\d{2})\.")
 
@@ -39,7 +40,7 @@ def editions(db, topic):
 def checked_date(value):
     try:
         parsed = date.fromisoformat(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         raise ValueError(f"Expected a cutoff date as YYYY-MM-DD, got {value!r}") from None
     if parsed > datetime.now(timezone.utc).date() + timedelta(days=1):
         raise ValueError(f"An evidence cutoff cannot be in the future: {value}")
@@ -62,7 +63,9 @@ def previous_cutoff(db, topic, date_to, definition=None):
         return stored
     defined = {core.ident("search", topic, query) for query in (definition or {}).get("searches", [])}
     starts = set()  # of the searches an edition runs again, never a follow-up promoted later
-    for sid, payload, updated in db.execute("SELECT id,payload,updated FROM searches WHERE topic=? AND state='succeeded'", (topic,)):
+    for sid, payload, updated in db.execute(
+        "SELECT id,payload,updated FROM searches WHERE topic=? AND state='succeeded'", (topic,)
+    ):
         if sid in defined:
             stated = CUTOFF_SENTENCE.findall(json.loads(payload).get("objective") or "")
             starts.add(max(stated) if stated else (updated or "")[:10])
@@ -80,10 +83,16 @@ def windowed(query, since, until):
     """
     objective = CUTOFF_SENTENCE.sub("", query["objective"]).strip()
     window = f"on or after {since} and on or before {until}" if since else f"on or before {until}"
-    payload = {**query, "objective": f"{objective} Return only material published or updated {window}. Evidence cutoff {until}."}
+    payload = {
+        **query,
+        "objective": f"{objective} Return only material published or updated {window}. Evidence cutoff {until}.",
+    }
     if since:  # beside any settings the search defines, such as a domain list
         settings = query.get("advanced_settings") or {}
-        payload["advanced_settings"] = {**settings, "source_policy": {**(settings.get("source_policy") or {}), "after_date": since}}
+        payload["advanced_settings"] = {
+            **settings,
+            "source_policy": {**(settings.get("source_policy") or {}), "after_date": since},
+        }
     return payload
 
 
@@ -91,7 +100,10 @@ def search_plan(db, topic, definition, edition_id):
     """Which of the topic's defined searches an edition runs again, and which it leaves alone."""
     done = {}
     if edition_id and has_table(db, "search_runs"):
-        done = {r[0]: (r[1], r[2]) for r in db.execute("SELECT search,state,attempts FROM search_runs WHERE edition=?", (edition_id,))}
+        done = {
+            r[0]: (r[1], r[2])
+            for r in db.execute("SELECT search,state,attempts FROM search_runs WHERE edition=?", (edition_id,))
+        }
     states = dict(db.execute("SELECT id,state FROM searches WHERE topic=?", (topic,)).fetchall())
     defined, plan = set(), {"to_run": [], "succeeded": 0, "failed_out": 0, "never_run": 0}
     for query in definition.get("searches", []):
@@ -118,12 +130,19 @@ def refetch_plan(db, topic, rules, date_to, opened=None, max_attempts=core.CAPTU
     new cutoff, ``rules`` (the topic's ``collection.refetch``) select it, and the edition has
     not settled it yet. Transient failures since ``opened`` are retried like first captures.
     """
-    rows = db.execute("""SELECT s.*, group_concat(DISTINCT t.family) families FROM sources s JOIN topic_sources t ON t.source=s.id
-                         WHERE t.topic=? GROUP BY s.id ORDER BY s.rowid""", (topic,)).fetchall()
+    rows = db.execute(
+        """SELECT s.*, group_concat(DISTINCT t.family) families FROM sources s JOIN topic_sources t ON t.source=s.id
+                         WHERE t.topic=? GROUP BY s.id ORDER BY s.rowid""",
+        (topic,),
+    ).fetchall()
     latest, history = {}, {}
-    for source, acquired in db.execute("SELECT source,max(acquired) FROM captures WHERE level='direct_http' AND state='succeeded' AND text_artifact IS NOT NULL GROUP BY source"):
+    for source, acquired in db.execute(
+        "SELECT source,max(acquired) FROM captures WHERE level='direct_http' AND state='succeeded' AND text_artifact IS NOT NULL GROUP BY source"
+    ):
         latest[source] = acquired
-    for target, started, metadata in db.execute("SELECT target,started,metadata FROM attempts WHERE stage='capture' ORDER BY started,rowid"):
+    for target, started, metadata in db.execute(
+        "SELECT target,started,metadata FROM attempts WHERE stage='capture' ORDER BY started,rowid"
+    ):
         history.setdefault(target, []).append((started, json.loads(metadata)))
     cooling = core.cooling_hosts({target: [entry for _, entry in entries] for target, entries in history.items()})
     fresh, retries, skipped = [], [], {}
@@ -142,17 +161,24 @@ def refetch_plan(db, topic, rules, date_to, opened=None, max_attempts=core.CAPTU
         elif cooling and core.host_key(row["url"]) in cooling:
             reason = "host_cooling_down"
         elif last is None:
-            fresh.append((latest[row["id"]], row, why)); continue
+            fresh.append((latest[row["id"]], row, why))
+            continue
         elif "error" in last and not last.get("retryable", not last["error"].startswith("ValueError:")):
             reason = "permanent_error"
         elif len(tried) >= max_attempts:
             reason = "attempts_exhausted"
         else:
-            retries.append((len(tried), row, "retry:" + why)); continue
+            retries.append((len(tried), row, "retry:" + why))
+            continue
         skipped[reason] = skipped.get(reason, 0) + 1
     fresh.sort(key=lambda entry: entry[0])  # stable: the oldest capture first
     retries.sort(key=lambda entry: entry[0])
-    return {"selected": [(row, why) for _, row, why in fresh + retries], "skipped": skipped, "cooling": cooling, "refetch": True}
+    return {
+        "selected": [(row, why) for _, row, why in fresh + retries],
+        "skipped": skipped,
+        "cooling": cooling,
+        "refetch": True,
+    }
 
 
 def extraction_check(reader, topic, definition):
@@ -168,18 +194,31 @@ def extraction_check(reader, topic, definition):
         if "legacy" in entry:
             stored = entry["context_digest"]
         else:
-            total += 1; uncovered += entry["new"]
+            total += 1
+            uncovered += entry["new"]
     moved = core.context_identity(definition)[0] != stored
-    return {"chunks": total, "uncovered_now": uncovered, "uncovered_after_moving_date_to": total if moved else uncovered,
-            "queued_by_moving_date_to": total if moved else 0}
+    return {
+        "chunks": total,
+        "uncovered_now": uncovered,
+        "uncovered_after_moving_date_to": total if moved else uncovered,
+        "queued_by_moving_date_to": total if moved else 0,
+    }
 
 
 def trace(db, topic):
     """What each edition of a topic collected: its search runs by state and its new records by kind."""
     report = []
     for edition in editions(db, topic):
-        runs = dict(db.execute("SELECT state,count(*) FROM search_runs WHERE edition=? GROUP BY state", (edition["id"],)).fetchall())
-        records = dict(db.execute("SELECT kind,count(*) FROM edition_members WHERE edition=? GROUP BY kind", (edition["id"],)).fetchall())
+        runs = dict(
+            db.execute(
+                "SELECT state,count(*) FROM search_runs WHERE edition=? GROUP BY state", (edition["id"],)
+            ).fetchall()
+        )
+        records = dict(
+            db.execute(
+                "SELECT kind,count(*) FROM edition_members WHERE edition=? GROUP BY kind", (edition["id"],)
+            ).fetchall()
+        )
         report.append({**edition, "search_runs": runs, "records": records})
     return report
 
@@ -200,7 +239,9 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
         date_to = checked_date(date_to)
         current = next((e for e in known if e["date_to"] == date_to), None)
         if known and not current and date_to <= known[-1]["date_to"]:
-            raise ValueError(f"{topic} already has an edition through {known[-1]['date_to']}; a new cutoff must be later")
+            raise ValueError(
+                f"{topic} already has an edition through {known[-1]['date_to']}; a new cutoff must be later"
+            )
     if current:
         date_to, since = current["date_to"], current["previous_date_to"]
     else:
@@ -210,17 +251,31 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
     refetch = refetch_plan(db, topic, topic_config.resolve(definition).refetch, date_to, current and current["opened"])
     report = {
         "topic": topic,
-        "edition": {"id": current["id"] if current else None, "opened": current["opened"] if current else None,
-                    "date_from": definition.get("date_from"), "date_to": date_to, "previous_date_to": since},
+        "edition": {
+            "id": current["id"] if current else None,
+            "opened": current["opened"] if current else None,
+            "date_from": definition.get("date_from"),
+            "date_to": date_to,
+            "previous_date_to": since,
+        },
         "topic_file_date_to": definition.get("date_to"),
         "ready_to_open": current is known[-1] if current else definition.get("date_to") == date_to and not unsent,
         "pending_runs_in_open_edition": unsent,
-        "searches": {"to_run": len(searches["to_run"]), "after_date": since,
-                     "families": [query["family"] for _, query in searches["to_run"]],
-                     **{k: v for k, v in searches.items() if k != "to_run"}},
-        "refetch": {"limit": limit, **core.plan_summary(refetch, limit),
-                    "sources": [{"url": row["url"], "reason": why} for row, why in refetch["selected"][:limit if limit >= 0 else None]]},
-        "editions": trace(db, topic)}
+        "searches": {
+            "to_run": len(searches["to_run"]),
+            "after_date": since,
+            "families": [query["family"] for _, query in searches["to_run"]],
+            **{k: v for k, v in searches.items() if k != "to_run"},
+        },
+        "refetch": {
+            "limit": limit,
+            **core.plan_summary(refetch, limit),
+            "sources": [
+                {"url": row["url"], "reason": why} for row, why in refetch["selected"][: limit if limit >= 0 else None]
+            ],
+        },
+        "editions": trace(db, topic),
+    }
     if check_extraction:
         report["extraction"] = extraction_check(reader, topic, {**definition, "date_to": date_to})
     return report
@@ -236,42 +291,74 @@ def open_edition(store, topic, date_to):
     """
     date_to = checked_date(date_to)
     definition = topic_config.definition(store, topic)
-    if not (store.root / "topics" / f"{topic}.json").exists() and not store.db.execute("SELECT 1 FROM topics WHERE id=?", (topic,)).fetchone():
+    if (
+        not (store.root / "topics" / f"{topic}.json").exists()
+        and not store.db.execute("SELECT 1 FROM topics WHERE id=?", (topic,)).fetchone()
+    ):
         raise ValueError(f"Unknown topic {topic!r}")
     if definition.get("date_to") != date_to:
-        raise ValueError(f"topics/{topic}.json has date_to {definition.get('date_to')!r}; set it to {date_to} before opening that edition")
+        raise ValueError(
+            f"topics/{topic}.json has date_to {definition.get('date_to')!r}; set it to {date_to} before opening that edition"
+        )
     known = editions(store.db, topic)
     current = next((e for e in known if e["date_to"] == date_to), None)
     if known and not current and date_to <= known[-1]["date_to"]:
         raise ValueError(f"{topic} already has an edition through {known[-1]['date_to']}; a new cutoff must be later")
     if current and current is not known[-1]:
-        raise ValueError(f"{topic} has a later edition through {known[-1]['date_to']}; an earlier one cannot be opened again")
+        raise ValueError(
+            f"{topic} has a later edition through {known[-1]['date_to']}; an earlier one cannot be opened again"
+        )
     if known and not current:
         unsent = len(pending_runs(store.db, topic)[1])
         if unsent:  # `--search` sends only the latest edition, so these would never cover their window
-            raise ValueError(f"{topic}'s edition through {known[-1]['date_to']} still has {unsent} pending search runs; "
-                             f"send them with `facts refresh --topic {topic} --search --limit {unsent}` before opening the next")
-    since = current["previous_date_to"] if current else previous_cutoff(store.db, topic, date_to, definition)  # before the reload below
+            raise ValueError(
+                f"{topic}'s edition through {known[-1]['date_to']} still has {unsent} pending search runs; "
+                f"send them with `facts refresh --topic {topic} --search --limit {unsent}` before opening the next"
+            )
+    since = (
+        current["previous_date_to"] if current else previous_cutoff(store.db, topic, date_to, definition)
+    )  # before the reload below
     store.load_topics()
     edition = core.ident("edition", topic, date_to)
     with store.db:
-        store.db.execute("INSERT OR IGNORE INTO editions VALUES (?,?,?,?,?,?)",
-                         (edition, topic, definition.get("date_from"), date_to, since, core.now()))
+        store.db.execute(
+            "INSERT OR IGNORE INTO editions VALUES (?,?,?,?,?,?)",
+            (edition, topic, definition.get("date_from"), date_to, since, core.now()),
+        )
         queued = 0
         for sid, query in search_plan(store.db, topic, definition, edition)["to_run"]:
-            queued += store.db.execute("INSERT OR IGNORE INTO search_runs(id,search,edition,topic,family,payload) VALUES (?,?,?,?,?,?)",
-                                       (core.ident("search-run", edition, sid), sid, edition, topic, query["family"],
-                                        core.dumps(windowed(query, since, date_to)))).rowcount
-    return {"topic": topic, "edition": edition, "date_to": date_to, "previous_date_to": since,
-            "already_open": bool(current), "search_runs_queued": queued}
+            queued += store.db.execute(
+                "INSERT OR IGNORE INTO search_runs(id,search,edition,topic,family,payload) VALUES (?,?,?,?,?,?)",
+                (
+                    core.ident("search-run", edition, sid),
+                    sid,
+                    edition,
+                    topic,
+                    query["family"],
+                    core.dumps(windowed(query, since, date_to)),
+                ),
+            ).rowcount
+    return {
+        "topic": topic,
+        "edition": edition,
+        "date_to": date_to,
+        "previous_date_to": since,
+        "already_open": bool(current),
+        "search_runs_queued": queued,
+    }
 
 
 def pending_runs(db, topic):
     edition = editions(db, topic)
     if not edition:
-        raise ValueError(f"{topic} has no open edition; run `facts refresh --topic {topic} --date-to <date> --open` first")
-    return edition[-1], db.execute("""SELECT * FROM search_runs WHERE edition=? AND state IN ('queued','failed') AND attempts<?
-                                      ORDER BY attempts,rowid""", (edition[-1]["id"], SEARCH_RUN_ATTEMPTS)).fetchall()
+        raise ValueError(
+            f"{topic} has no open edition; run `facts refresh --topic {topic} --date-to <date> --open` first"
+        )
+    return edition[-1], db.execute(
+        """SELECT * FROM search_runs WHERE edition=? AND state IN ('queued','failed') AND attempts<?
+                                      ORDER BY attempts,rowid""",
+        (edition[-1]["id"], SEARCH_RUN_ATTEMPTS),
+    ).fetchall()
 
 
 @exclusive_writer
@@ -290,16 +377,27 @@ def run_searches(store, topic, limit, workers=4):
                 data = future.result()
             except Exception as error:
                 message = f"{type(error).__name__}: {str(error)[:400]}"
-                store.db.execute("UPDATE search_runs SET state='failed',attempts=attempts+1,error=?,updated=? WHERE id=?", (message, core.now(), row["id"]))
+                store.db.execute(
+                    "UPDATE search_runs SET state='failed',attempts=attempts+1,error=?,updated=? WHERE id=?",
+                    (message, core.now(), row["id"]),
+                )
                 report["failed"] += 1
                 print(f"search run FAILED {row['family']}: {message}", flush=True)
             else:
                 with store.db:  # a storage failure propagates and leaves this run queued
                     artifact = store.put(data)
                     fresh = core.save_search_results(store, topic, row["family"], row["search"], data, run=row)
-                    store.db.execute("UPDATE search_runs SET state='succeeded',attempts=attempts+1,artifact=?,error=NULL,updated=? WHERE id=?", (artifact, core.now(), row["id"]))
-                report["ran"] += 1; report["results"] += len(data.get("results", [])); report["new_sources"] += fresh
-                print(f"search run {topic} {row['family']}: {len(data.get('results', []))} results, {fresh} new sources", flush=True)
+                    store.db.execute(
+                        "UPDATE search_runs SET state='succeeded',attempts=attempts+1,artifact=?,error=NULL,updated=? WHERE id=?",
+                        (artifact, core.now(), row["id"]),
+                    )
+                report["ran"] += 1
+                report["results"] += len(data.get("results", []))
+                report["new_sources"] += fresh
+                print(
+                    f"search run {topic} {row['family']}: {len(data.get('results', []))} results, {fresh} new sources",
+                    flush=True,
+                )
             store.db.commit()
     return report
 

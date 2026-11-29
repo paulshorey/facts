@@ -1,4 +1,5 @@
 """Read the table parts of a saved OGE Form 278e disclosure, one item per printed row."""
+
 import argparse
 from collections import Counter
 from contextlib import closing, nullcontext
@@ -42,33 +43,97 @@ class Layout:
 ASSET_COLUMNS = ("#", "Description", "EIF", "Value", "Income Type", "Income Amount")
 ASSET_FIELDS = ("description", "eif", "value", "income_type", "income_amount")
 LAYOUTS = (
-    Layout(1, None, "Filer's Positions Held Outside United States Government", "fact",
-           ("#", "Organization Name", "City/State", "Organization Type", "Position Held", "From", "To"),
-           ("organization", "location", "organization_type", "position", "from", "to"), ("organization", "position")),
-    Layout(2, None, "Filer's Employment Assets & Income and Retirement Accounts", "fact",
-           ASSET_COLUMNS, ASSET_FIELDS, ("description",)),
-    Layout(2, "Schedule 1", "Filer's Employment Assets & Income and Retirement Accounts", "fact",
-           ("#", "Description", "Underlying Assets and Location", "EIF", "Value", "Income Type", "Income Amount",
-            "Ownership %"),
-           ("description", "underlying_assets_and_location", "eif", "value", "income_type", "income_amount",
-            "ownership"), ("description",)),
-    Layout(3, None, "Filer's Employment Agreements and Arrangements", "fact",
-           ("#", "Employer or Party", "City/State", "Status and Terms", "Date"),
-           ("employer_or_party", "location", "status_and_terms", "date"), ("employer_or_party", "status_and_terms")),
-    Layout(4, None, "Filer's Sources of Compensation Exceeding $5,000 in a Year", "fact",
-           ("#", "Source Name", "City/State", "Brief Description of Duties"),
-           ("source", "location", "duties"), ("source",)),
-    Layout(5, None, "Spouse's Employment Assets & Income and Retirement Accounts", "fact",
-           ASSET_COLUMNS, ASSET_FIELDS, ("description",)),
+    Layout(
+        1,
+        None,
+        "Filer's Positions Held Outside United States Government",
+        "fact",
+        ("#", "Organization Name", "City/State", "Organization Type", "Position Held", "From", "To"),
+        ("organization", "location", "organization_type", "position", "from", "to"),
+        ("organization", "position"),
+    ),
+    Layout(
+        2,
+        None,
+        "Filer's Employment Assets & Income and Retirement Accounts",
+        "fact",
+        ASSET_COLUMNS,
+        ASSET_FIELDS,
+        ("description",),
+    ),
+    Layout(
+        2,
+        "Schedule 1",
+        "Filer's Employment Assets & Income and Retirement Accounts",
+        "fact",
+        (
+            "#",
+            "Description",
+            "Underlying Assets and Location",
+            "EIF",
+            "Value",
+            "Income Type",
+            "Income Amount",
+            "Ownership %",
+        ),
+        ("description", "underlying_assets_and_location", "eif", "value", "income_type", "income_amount", "ownership"),
+        ("description",),
+    ),
+    Layout(
+        3,
+        None,
+        "Filer's Employment Agreements and Arrangements",
+        "fact",
+        ("#", "Employer or Party", "City/State", "Status and Terms", "Date"),
+        ("employer_or_party", "location", "status_and_terms", "date"),
+        ("employer_or_party", "status_and_terms"),
+    ),
+    Layout(
+        4,
+        None,
+        "Filer's Sources of Compensation Exceeding $5,000 in a Year",
+        "fact",
+        ("#", "Source Name", "City/State", "Brief Description of Duties"),
+        ("source", "location", "duties"),
+        ("source",),
+    ),
+    Layout(
+        5,
+        None,
+        "Spouse's Employment Assets & Income and Retirement Accounts",
+        "fact",
+        ASSET_COLUMNS,
+        ASSET_FIELDS,
+        ("description",),
+    ),
     Layout(6, None, "Other Assets and Income", "fact", ASSET_COLUMNS, ASSET_FIELDS, ("description",)),
-    Layout(7, None, "Transactions", "event", ("#", "Description", "Type", "Date", "Amount"),
-           ("description", "type", "date", "amount"), ("description", "type", "date", "amount")),
-    Layout(8, None, "Liabilities", "fact",
-           ("#", "Creditor Name", "Type", "Amount", "Year Incurred", "Rate", "Term"),
-           ("creditor", "type", "amount", "year_incurred", "rate", "term"), ("creditor", "amount")),
-    Layout(9, None, "Gifts and Travel Reimbursements", "fact",
-           ("#", "Source Name", "City/State", "Brief Description", "Value"),
-           ("source", "location", "description", "value"), ("source", "description", "value")),
+    Layout(
+        7,
+        None,
+        "Transactions",
+        "event",
+        ("#", "Description", "Type", "Date", "Amount"),
+        ("description", "type", "date", "amount"),
+        ("description", "type", "date", "amount"),
+    ),
+    Layout(
+        8,
+        None,
+        "Liabilities",
+        "fact",
+        ("#", "Creditor Name", "Type", "Amount", "Year Incurred", "Rate", "Term"),
+        ("creditor", "type", "amount", "year_incurred", "rate", "term"),
+        ("creditor", "amount"),
+    ),
+    Layout(
+        9,
+        None,
+        "Gifts and Travel Reimbursements",
+        "fact",
+        ("#", "Source Name", "City/State", "Brief Description", "Value"),
+        ("source", "location", "description", "value"),
+        ("source", "description", "value"),
+    ),
 )
 LAYOUT = {(layout.part, layout.schedule): layout for layout in LAYOUTS}
 # Only these tables print account or section labels between their rows.
@@ -94,7 +159,7 @@ def number(text):
 def parse_amount(text):
     """Return the printed category and only the bounds it states; None when the form is not recognized."""
     foreign = re.search(r"\.?\s+(Euro|EURO|GBP)$", text)
-    body = text[:foreign.start()] if foreign else text
+    body = text[: foreign.start()] if foreign else text
     result = {"expression": text, "currency": CURRENCIES[foreign[1].upper()] if foreign else "USD"}
     if bool(foreign) == ("$" in body):
         return None
@@ -135,9 +200,13 @@ def text_lines(words):
 def visible_words(page):
     # Google Sheets pads accounting-format numbers with transparent parentheses.
     # A reader that keeps them turns "$ 38,537,526" into "( $ 38,537,526 )".
-    hidden = [pymupdf.Rect(span["bbox"]) for block in page.get_text("dict")["blocks"]
-              for line in block.get("lines", []) for span in line["spans"]
-              if span.get("alpha", 255) == 0 and span["text"].strip()]
+    hidden = [
+        pymupdf.Rect(span["bbox"])
+        for block in page.get_text("dict")["blocks"]
+        for line in block.get("lines", [])
+        for span in line["spans"]
+        if span.get("alpha", 255) == 0 and span["text"].strip()
+    ]
     words = []
     for word in page.get_text("words"):
         center = pymupdf.Point((word[0] + word[2]) / 2, (word[1] + word[3]) / 2)
@@ -180,8 +249,17 @@ def row_rules(horizontal, left, right):
 def read_page(page, pdf_page):
     """Return the ruled table on one page, or the reason the page holds none."""
     words = visible_words(page)
-    result = {"pdf_page": pdf_page, "part": None, "schedule": None, "attachment": None, "printed_page": None,
-              "printed_total": None, "header": None, "rows": [], "outside": []}
+    result = {
+        "pdf_page": pdf_page,
+        "part": None,
+        "schedule": None,
+        "attachment": None,
+        "printed_page": None,
+        "printed_total": None,
+        "header": None,
+        "rows": [],
+        "outside": [],
+    }
     marks = sorted((w for w in words if w[4] == "#"), key=lambda w: w[1])
     top = "\n".join(text_lines([w for w in words if not marks or w[1] < marks[0][3] + 2]))
     if match := re.search(r"^Part (\d+): (.+)$", top, re.M):
@@ -199,7 +277,11 @@ def read_page(page, pdf_page):
     end = next(i for i, line in enumerate(lines) if re.match(r"Part \d+: ", line))
     result["filer_name"] = None
     if start is not None and start < end:
-        name = re.sub(r"Filer's Name|(?:Schedule|Exhibit) \w+ for Part \d+|Page|Number|\d+ of \d+|\bI\b", " ", " ".join(lines[start:end]))
+        name = re.sub(
+            r"Filer's Name|(?:Schedule|Exhibit) \w+ for Part \d+|Page|Number|\d+ of \d+|\bI\b",
+            " ",
+            " ".join(lines[start:end]),
+        )
         result["filer_name"] = " ".join(name.split())
     mark = marks[0]
     middle = (mark[1] + mark[3]) / 2
@@ -227,14 +309,20 @@ def read_page(page, pdf_page):
 
     result["header"] = cells(*bands[header])[0]
     result["bbox_x"] = [round(xs[0], 1), round(xs[-1], 1)]
-    for top_y, bottom in bands[header + 1:]:
+    for top_y, bottom in bands[header + 1 :]:
         texts, crossing = cells(top_y, bottom)
         if any(texts):
-            result["rows"].append({"cells": texts, "crossing": crossing,
-                                   "bbox": [round(xs[0], 1), round(top_y, 1), round(xs[-1], 1), round(bottom, 1)]})
+            result["rows"].append(
+                {
+                    "cells": texts,
+                    "crossing": crossing,
+                    "bbox": [round(xs[0], 1), round(top_y, 1), round(xs[-1], 1), round(bottom, 1)],
+                }
+            )
     body = [w for w in words if (w[1] + w[3]) / 2 >= bands[header][1]]
-    result["beside"] = text_lines([w for w in body if (w[1] + w[3]) / 2 < ys[-1]
-                                   and not xs[0] <= (w[0] + w[2]) / 2 < xs[-1]])
+    result["beside"] = text_lines(
+        [w for w in body if (w[1] + w[3]) / 2 < ys[-1] and not xs[0] <= (w[0] + w[2]) / 2 < xs[-1]]
+    )
     under = [w for w in body if (w[1] + w[3]) / 2 >= ys[-1]]
     result["outside"] = text_lines(under)
     # A printed note wraps inside one column; a row the rules lost spreads across several.
@@ -295,16 +383,25 @@ def parse_filing(pdf, filer=FILER):
         key = (page["part"], page["schedule"])
         layout = LAYOUT.get(key)
         if page["header"] is None or layout is None or page["attachment"] != page["schedule"]:
-            label = (f"{page['attachment']} for Part {page['attachment_part']}" if page["attachment"] else
-                     "no table header")
-            other.append((page["pdf_page"], label if page["header"] is None or page["attachment"] else
-                          f"Part {page['part']} has no known layout"))
+            label = (
+                f"{page['attachment']} for Part {page['attachment_part']}" if page["attachment"] else "no table header"
+            )
+            other.append(
+                (
+                    page["pdf_page"],
+                    label
+                    if page["header"] is None or page["attachment"]
+                    else f"Part {page['part']} has no known layout",
+                )
+            )
             if page["header"] is not None:
                 problems.append(f"PDF page {page['pdf_page']}: unexpected table for part {page['part']}")
             elif page["part"] is not None or page["schedule"]:
                 # A page that names a form part or schedule must yield its table.
-                problems.append(f"PDF page {page['pdf_page']}: no table was read for "
-                                f"{page['schedule'] or 'Part ' + str(page['part'])}")
+                problems.append(
+                    f"PDF page {page['pdf_page']}: no table was read for "
+                    f"{page['schedule'] or 'Part ' + str(page['part'])}"
+                )
             # A page that names a part, schedule or exhibit belongs to that, not to what follows.
             if page["part"] is not None or page["schedule"] or page["attachment"]:
                 unnamed_before = []
@@ -340,14 +437,21 @@ def parse_filing(pdf, filer=FILER):
             # or another numbering cannot stand in for its missing pages. More unnamed pages than
             # that is material in front, such as a mirror's cover page.
             needed = page["printed_page"] - 1
-            own = leading[len(leading) - needed:] if 0 <= needed <= len(leading) else None
-            if own is None or any(printed is not None and (printed, total) != (index, page["printed_total"])
-                                  for index, (printed, total) in enumerate(own, 1)):
+            own = leading[len(leading) - needed :] if 0 <= needed <= len(leading) else None
+            if own is None or any(
+                printed is not None and (printed, total) != (index, page["printed_total"])
+                for index, (printed, total) in enumerate(own, 1)
+            ):
                 problems.append(f"PDF page {number_}: printed page {page['printed_page']} does not start a sequence")
-        elif (page["printed_page"] != group["printed"] + 1 or number_ != group["pdf"] + 1
-              or page["printed_total"] != group["total"]):
-            problems.append(f"PDF page {number_}: printed page {page['printed_page']} of {page['printed_total']} "
-                            f"does not follow page {group['printed']} of {group['total']}")
+        elif (
+            page["printed_page"] != group["printed"] + 1
+            or number_ != group["pdf"] + 1
+            or page["printed_total"] != group["total"]
+        ):
+            problems.append(
+                f"PDF page {number_}: printed page {page['printed_page']} of {page['printed_total']} "
+                f"does not follow page {group['printed']} of {group['total']}"
+            )
         if layout.part < group["part"]:
             problems.append(f"PDF page {number_}: Part {layout.part} follows Part {group['part']}")
         group.update(printed=page["printed_page"], pdf=number_, part=layout.part, total=page["printed_total"])
@@ -365,19 +469,35 @@ def parse_filing(pdf, filer=FILER):
             # Asset descriptions can open with asterisks too, such as "***CARNIVAL CORP".
             problems.append(f"PDF page {number_}: text under the table is not a note: {page['outside'][:2]}")
         if page["outside"]:
-            labels.append({"part": layout.part, "schedule": layout.schedule, "pdf_page": number_,
-                           "kind": "outside_table", "text": " ".join(page["outside"])})
+            labels.append(
+                {
+                    "part": layout.part,
+                    "schedule": layout.schedule,
+                    "pdf_page": number_,
+                    "kind": "outside_table",
+                    "text": " ".join(page["outside"]),
+                }
+            )
 
         run = state.setdefault(key, {"section": None, "whole": None, "sub": None, "fresh": True})
         for position, raw in enumerate(page["rows"], 1):
             texts = raw["cells"]
-            extra = [text for text in texts[len(layout.columns):] if text]
-            texts = texts[:len(layout.columns)]
-            row = {"part": layout.part, "schedule": layout.schedule, "pdf_page": number_,
-                   "printed_page": page["printed_page"], "printed_total": page["printed_total"],
-                   "page_row": position, "number": texts[0], "section": run["section"],
-                   "cells": dict(zip(layout.columns, texts)), "fields": dict(zip(layout.fields, texts[1:])),
-                   "bbox": raw["bbox"], "crossing": raw["crossing"]}
+            extra = [text for text in texts[len(layout.columns) :] if text]
+            texts = texts[: len(layout.columns)]
+            row = {
+                "part": layout.part,
+                "schedule": layout.schedule,
+                "pdf_page": number_,
+                "printed_page": page["printed_page"],
+                "printed_total": page["printed_total"],
+                "page_row": position,
+                "number": texts[0],
+                "section": run["section"],
+                "cells": dict(zip(layout.columns, texts)),
+                "fields": dict(zip(layout.fields, texts[1:])),
+                "bbox": raw["bbox"],
+                "crossing": raw["crossing"],
+            }
             filled = [text for text in texts[1:] if text]
             # A pointer can share its row with another value or appear without a printed number.
             attachments = [entry for entry in filled if ATTACHMENT_PREFIX.match(entry)]
@@ -387,22 +507,42 @@ def parse_filing(pdf, filer=FILER):
                     schedule_references.append((layout.part, " ".join(reference[1].split())))
                 else:
                     problems.append(f"PDF page {number_}: unrecognized attachment reference {entry!r}")
-            if (key in SECTIONED and not texts[0] and len(filled) == 1 and texts[1] and not extra
-                    and not raw["crossing"] and not attachments):
+            if (
+                key in SECTIONED
+                and not texts[0]
+                and len(filled) == 1
+                and texts[1]
+                and not extra
+                and not raw["crossing"]
+                and not attachments
+            ):
                 # An unnumbered row holding only its first text cell is a printed account or section label.
                 text = filled[0]
                 note = text.startswith("*")
-                labels.append({"part": layout.part, "schedule": layout.schedule, "pdf_page": number_,
-                               "kind": "note" if note else "section", "text": text})
+                labels.append(
+                    {
+                        "part": layout.part,
+                        "schedule": layout.schedule,
+                        "pdf_page": number_,
+                        "kind": "note" if note else "section",
+                        "text": text,
+                    }
+                )
                 if not note and label_key(text) != label_key(run["section"] or ""):
                     run.update(section=text, fresh=True)
                 continue
             blank = bool(texts[0]) and not filled and not extra
             # Only the first text cell can state that a part reports nothing.
-            placeholder = bool(texts[0] and len(filled) == 1 and texts[1] and not extra
-                               and (attachments or EMPTY_ENTRY.fullmatch(filled[0])))
-            reasons = (["no printed row number"] if not texts[0] else
-                       [] if placeholder or blank else check_row(layout, row))
+            placeholder = bool(
+                texts[0]
+                and len(filled) == 1
+                and texts[1]
+                and not extra
+                and (attachments or EMPTY_ENTRY.fullmatch(filled[0]))
+            )
+            reasons = (
+                ["no printed row number"] if not texts[0] else [] if placeholder or blank else check_row(layout, row)
+            )
             if extra:
                 reasons.append("text outside the form's columns")
             match = NUMBER.fullmatch(texts[0])
@@ -413,20 +553,28 @@ def parse_filing(pdf, filer=FILER):
                 whole = int(match[1])
                 expected = None if run["whole"] is None else run["whole"] + 1
                 if whole != expected and not (whole == 1 and run["fresh"]):
-                    problems.append(f"PDF page {number_}: row {texts[0]} follows row {run['whole']} "
-                                    f"in Part {layout.part} ({run['section'] or 'no section'})")
+                    problems.append(
+                        f"PDF page {number_}: row {texts[0]} follows row {run['whole']} "
+                        f"in Part {layout.part} ({run['section'] or 'no section'})"
+                    )
                 run.update(whole=whole, sub=None, fresh=False)
             elif match:
                 whole, sub = int(match[2]), (int(match[3]), match[4])
-                follows = ({(1, "")} if run["sub"] is None else
-                           {(run["sub"][0] + 1, ""), (run["sub"][0], chr(ord(run["sub"][1] or "`") + 1))})
+                follows = (
+                    {(1, "")}
+                    if run["sub"] is None
+                    else {(run["sub"][0] + 1, ""), (run["sub"][0], chr(ord(run["sub"][1] or "`") + 1))}
+                )
                 if whole != run["whole"] or sub not in follows:
-                    problems.append(f"PDF page {number_}: row {texts[0]} follows row {run['whole']}"
-                                    f"{'' if run['sub'] is None else '.' + str(run['sub'][0]) + run['sub'][1]} "
-                                    f"in Part {layout.part}")
+                    problems.append(
+                        f"PDF page {number_}: row {texts[0]} follows row {run['whole']}"
+                        f"{'' if run['sub'] is None else '.' + str(run['sub'][0]) + run['sub'][1]} "
+                        f"in Part {layout.part}"
+                    )
                 run.update(sub=sub, fresh=False)
-            row["status"] = ("unresolved" if reasons else "placeholder" if placeholder else
-                             "blank" if blank else "parsed")
+            row["status"] = (
+                "unresolved" if reasons else "placeholder" if placeholder else "blank" if blank else "parsed"
+            )
             if reasons:
                 row["reasons"] = reasons
             rows.append(row)
@@ -448,15 +596,32 @@ def parse_filing(pdf, filer=FILER):
         if key not in part_pages:
             continue
         count = Counter(row["status"] for row in mine)
-        parts.append({"part": layout.part, "schedule": layout.schedule, "title": layout.name,
-                      "first_pdf_page": part_pages[key][0], "last_pdf_page": part_pages[key][-1],
-                      "pages": len(part_pages[key]), "rows": count["parsed"] + count["unresolved"],
-                      "parsed": count["parsed"], "unresolved": count["unresolved"],
-                      "blank_numbered_rows": count["blank"],
-                      "placeholders": [" | ".join(text for text in row["cells"].values() if text)
-                                       for row in mine if row["status"] == "placeholder"],
-                      "section_labels": sorted({label["text"] for label in labels if label["kind"] == "section"
-                                                and (label["part"], label["schedule"]) == key})})
+        parts.append(
+            {
+                "part": layout.part,
+                "schedule": layout.schedule,
+                "title": layout.name,
+                "first_pdf_page": part_pages[key][0],
+                "last_pdf_page": part_pages[key][-1],
+                "pages": len(part_pages[key]),
+                "rows": count["parsed"] + count["unresolved"],
+                "parsed": count["parsed"],
+                "unresolved": count["unresolved"],
+                "blank_numbered_rows": count["blank"],
+                "placeholders": [
+                    " | ".join(text for text in row["cells"].values() if text)
+                    for row in mine
+                    if row["status"] == "placeholder"
+                ],
+                "section_labels": sorted(
+                    {
+                        label["text"]
+                        for label in labels
+                        if label["kind"] == "section" and (label["part"], label["schedule"]) == key
+                    }
+                ),
+            }
+        )
     untabulated = []
     for page, label in other:
         if untabulated and untabulated[-1]["label"] == label and untabulated[-1]["last_pdf_page"] == page - 1:
@@ -465,22 +630,41 @@ def parse_filing(pdf, filer=FILER):
             untabulated.append({"first_pdf_page": page, "last_pdf_page": page, "label": label})
     filled = [row for row in rows if row["status"] in {"parsed", "unresolved"}]
     reasons = Counter(reason for row in filled for reason in row.get("reasons", ()))
-    return {"form": FORM, "filer": filer, "sha256": hashlib.sha256(pdf).hexdigest(), "pdf_pages": page_count,
-            "parts": parts, "rows_total": len(filled),
-            # Numbered rows that report nothing are counted beside the filled rows, never among them.
-            "rows_blank": sum(row["status"] == "blank" for row in rows),
-            "rows_placeholder": sum(row["status"] == "placeholder" for row in rows),
-            "rows_parsed": sum(row["status"] == "parsed" for row in filled),
-            "rows_unresolved": sum(row["status"] == "unresolved" for row in filled),
-            "unresolved_reasons": dict(sorted(reasons.items())), "untabulated_pages": untabulated,
-            "problems": problems, "labels": labels, "rows": filled}
+    return {
+        "form": FORM,
+        "filer": filer,
+        "sha256": hashlib.sha256(pdf).hexdigest(),
+        "pdf_pages": page_count,
+        "parts": parts,
+        "rows_total": len(filled),
+        # Numbered rows that report nothing are counted beside the filled rows, never among them.
+        "rows_blank": sum(row["status"] == "blank" for row in rows),
+        "rows_placeholder": sum(row["status"] == "placeholder" for row in rows),
+        "rows_parsed": sum(row["status"] == "parsed" for row in filled),
+        "rows_unresolved": sum(row["status"] == "unresolved" for row in filled),
+        "unresolved_reasons": dict(sorted(reasons.items())),
+        "untabulated_pages": untabulated,
+        "problems": problems,
+        "labels": labels,
+        "rows": filled,
+    }
 
 
 def row_locator(row, digest):
-    return {"type": "pdf_table_row", "form": FORM, "part": row["part"], "schedule": row["schedule"],
-            "row": row["number"], "section": row["section"], "pdf_page": row["pdf_page"],
-            "printed_page": row["printed_page"], "printed_page_total": row["printed_total"],
-            "page_row": row["page_row"], "bbox": row["bbox"], "sha256": digest}
+    return {
+        "type": "pdf_table_row",
+        "form": FORM,
+        "part": row["part"],
+        "schedule": row["schedule"],
+        "row": row["number"],
+        "section": row["section"],
+        "pdf_page": row["pdf_page"],
+        "printed_page": row["printed_page"],
+        "printed_page_total": row["printed_total"],
+        "page_row": row["page_row"],
+        "bbox": row["bbox"],
+        "sha256": digest,
+    }
 
 
 def row_item(parsed, row, sources, topic=TOPIC, same_row=None):
@@ -493,36 +677,72 @@ def row_item(parsed, row, sources, topic=TOPIC, same_row=None):
     fields = row["fields"]
     subject = next(text for text in fields.values() if text)
     locator = row_locator(row, parsed["sha256"])
-    data = {"form": FORM, "filer": parsed["filer"], "part": row["part"], "part_title": layout.name,
-            "schedule": row["schedule"], "section": row["section"], "row": row["number"],
-            "cells": row["cells"], **{name: text for name, text in fields.items() if name not in {"date"}}}
+    data = {
+        "form": FORM,
+        "filer": parsed["filer"],
+        "part": row["part"],
+        "part_title": layout.name,
+        "schedule": row["schedule"],
+        "section": row["section"],
+        "row": row["number"],
+        "cells": row["cells"],
+        **{name: text for name, text in fields.items() if name not in {"date"}},
+    }
     measurements, dates = [], []
     for name, amount in row.get("amounts", {}).items():
         data[name] = amount
         if amount["form"] == "exact":
             # Printed categories and ranges stay expressions; only an exact printed amount is a value.
-            measurements.append({"metric": layout.columns[layout.fields.index(name) + 1], "unit": amount["currency"],
-                                 "value": amount["amount"], "original_expression": amount["expression"]})
+            measurements.append(
+                {
+                    "metric": layout.columns[layout.fields.index(name) + 1],
+                    "unit": amount["currency"],
+                    "value": amount["amount"],
+                    "original_expression": amount["expression"],
+                }
+            )
     if layout.part == 7:
         data.update(transaction_type=fields["type"].casefold(), printed_date=fields["date"])
         dates.append({"iso": row["date"], "printed": fields["date"], "role": "transaction", "precision": "day"})
     elif "date" in fields:
         data["printed_date"] = fields["date"]
     original = " | ".join(text for text in row["cells"].values())
-    value = {"kind": layout.kind, "title": f"{parsed['filer']} · {FORM} {where} · row {row['number']} · {subject}"[:300],
-             "detail": f"{FORM} filed by {parsed['filer']}, {where} ({layout.name})"
-                       + (f", {row['section']}" if row["section"] else "") + f", row {row['number']}: "
-                       + "; ".join(f"{column}: {text}" for column, text in list(row["cells"].items())[1:] if text),
-             "original_text": original, "entities": [parsed["filer"]],
-             "tags": [FORM, "financial disclosure", layout.name], "data": data,
-             "dates": dates, "measurements": measurements}
+    value = {
+        "kind": layout.kind,
+        "title": f"{parsed['filer']} · {FORM} {where} · row {row['number']} · {subject}"[:300],
+        "detail": f"{FORM} filed by {parsed['filer']}, {where} ({layout.name})"
+        + (f", {row['section']}" if row["section"] else "")
+        + f", row {row['number']}: "
+        + "; ".join(f"{column}: {text}" for column, text in list(row["cells"].items())[1:] if text),
+        "original_text": original,
+        "entities": [parsed["filer"]],
+        "tags": [FORM, "financial disclosure", layout.name],
+        "data": data,
+        "dates": dates,
+        "measurements": measurements,
+    }
     primary, *others = sources
     # A copy with different bytes is cited where it prints the row: its own page numbers and bounds.
-    extra = [{"source_id": sid, "capture_id": cid, "url": url,
-              "locator": locator if digest == parsed["sha256"] else row_locator(same_row[digest], digest)}
-             for url, sid, cid, digest in others]
-    identity = ident("item", topic, "oge278e", parsed["sha256"], row["part"], row["schedule"], row["pdf_page"],
-                     row["page_row"], row["number"])
+    extra = [
+        {
+            "source_id": sid,
+            "capture_id": cid,
+            "url": url,
+            "locator": locator if digest == parsed["sha256"] else row_locator(same_row[digest], digest),
+        }
+        for url, sid, cid, digest in others
+    ]
+    identity = ident(
+        "item",
+        topic,
+        "oge278e",
+        parsed["sha256"],
+        row["part"],
+        row["schedule"],
+        row["pdf_page"],
+        row["page_row"],
+        row["number"],
+    )
     return identity, value, locator, primary, extra
 
 
@@ -543,8 +763,13 @@ def earlier_items(root, sources, topic):
     """Count the model-itemized entries and the rows already saved from all editions at these source URLs."""
     marks = ",".join("?" * len(sources))
     with closing(sqlite3.connect((root / "storage/catalog.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
-        counts = dict(db.execute(f"""SELECT json_extract(payload, '$.collection_metadata.extraction_context.type'),
-            count(*) FROM items WHERE topic=? AND source IN ({marks}) GROUP BY 1""", (topic, *sources)))
+        counts = dict(
+            db.execute(
+                f"""SELECT json_extract(payload, '$.collection_metadata.extraction_context.type'),
+            count(*) FROM items WHERE topic=? AND source IN ({marks}) GROUP BY 1""",
+                (topic, *sources),
+            )
+        )
     return {"model_itemized": counts.get("extracted_chunk", 0), "table_rows": counts.get("pdf_table_row", 0)}
 
 
@@ -555,8 +780,10 @@ def comparable(parsed):
     PDF page numbers and positions on the page belong to one copy (a mirror can add a cover page
     or break pages elsewhere), so they are cited per copy by `row_locator` and not compared here.
     """
-    rows = [{key: row[key] for key in ("part", "schedule", "number", "section", "cells", "status")}
-            for row in parsed["rows"]]
+    rows = [
+        {key: row[key] for key in ("part", "schedule", "number", "section", "cells", "status")}
+        for row in parsed["rows"]
+    ]
     parts = [{key: value for key, value in part.items() if key not in PAGE_LOCATIONS} for part in parsed["parts"]]
     labels = [{key: value for key, value in label.items() if key not in PAGE_LOCATIONS} for label in parsed["labels"]]
     return rows, parts, labels
@@ -577,14 +804,22 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
             if other["problems"]:
                 raise ValueError(f"A saved copy failed its checks: {other['problems'][:3]}")
         hosts = sorted({url.split("/")[2] for url, *_ in copies})
-        first["sources"] = [{"url": url, "source_id": sid, "capture_id": cid,
-                             "sha256": hashlib.sha256(data).hexdigest()} for url, sid, cid, data in copies]
+        first["sources"] = [
+            {"url": url, "source_id": sid, "capture_id": cid, "sha256": hashlib.sha256(data).hexdigest()}
+            for url, sid, cid, data in copies
+        ]
         first["comparison"] = {
-            "saved_captures": len(copies), "hosts": hosts, "distinct_pdfs": len(digests),
+            "saved_captures": len(copies),
+            "hosts": hosts,
+            "distinct_pdfs": len(digests),
             "independent_comparison": len(digests) > 1,
-            "note": ("Distinct saved PDFs were parsed separately and agree row for row." if len(digests) > 1 else
-                     "Every saved capture has the same bytes, so the copies confirm the file and cannot "
-                     "cross-check the reading of any row.")}
+            "note": (
+                "Distinct saved PDFs were parsed separately and agree row for row."
+                if len(digests) > 1
+                else "Every saved capture has the same bytes, so the copies confirm the file and cannot "
+                "cross-check the reading of any row."
+            ),
+        }
         source_ids = [sid for _, sid, _, _ in copies]
         first["saved_items_before_this_run"] = earlier_items(root, source_ids, topic)
         if collect:
@@ -596,8 +831,9 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
             with closing(store.db), store.db:
                 for _, sid, _, _ in copies:
                     # Rows saved under a topic need the source listed for that topic.
-                    if not store.db.execute("SELECT 1 FROM topic_sources WHERE topic=? AND source=?",
-                                            (topic, sid)).fetchone():
+                    if not store.db.execute(
+                        "SELECT 1 FROM topic_sources WHERE topic=? AND source=?", (topic, sid)
+                    ).fetchone():
                         store.db.execute("INSERT INTO topic_sources VALUES (?,?,?,?)", (topic, sid, "oge-278e", None))
                 for index, row in enumerate(first["rows"]):
                     if row["status"] != "parsed":
@@ -614,7 +850,8 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
                     f"""SELECT id, json_extract(payload, '$.collection_metadata.extraction_context.sha256')
                         FROM items WHERE topic=? AND source IN ({marks}) AND json_extract(payload,
                         '$.collection_metadata.extraction_context.type')='pdf_table_row'""",
-                    (topic, *source_ids)):
+                    (topic, *source_ids),
+                ):
                     if iid not in saved:
                         retained.append(iid)
                         if digest != first["sha256"]:
@@ -626,36 +863,53 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
 
 
 def selected(result, part=None, page=None, unresolved=False):
-    return [row for row in result["rows"]
-            if (part is None or row["part"] == part) and (page is None or row["pdf_page"] == page)
-            and (not unresolved or row["status"] == "unresolved")]
+    return [
+        row
+        for row in result["rows"]
+        if (part is None or row["part"] == part)
+        and (page is None or row["pdf_page"] == page)
+        and (not unresolved or row["status"] == "unresolved")
+    ]
 
 
 def report(result):
-    lines = [f"# {result['form']} · {result['filer']}", "",
-             f"{result['pdf_pages']} PDF pages · SHA-256 `{result['sha256']}`", "",
-             f"{result['rows_total']} rows · {result['rows_parsed']} parsed · {result['rows_unresolved']} unresolved", "",
-             "| Part | Title | PDF pages | Rows | Parsed | Unresolved | Blank numbered rows |",
-             "| --- | --- | --- | ---: | ---: | ---: | ---: |"]
+    lines = [
+        f"# {result['form']} · {result['filer']}",
+        "",
+        f"{result['pdf_pages']} PDF pages · SHA-256 `{result['sha256']}`",
+        "",
+        f"{result['rows_total']} rows · {result['rows_parsed']} parsed · {result['rows_unresolved']} unresolved",
+        "",
+        "| Part | Title | PDF pages | Rows | Parsed | Unresolved | Blank numbered rows |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+    ]
     for part in result["parts"]:
         name = f"{part['part']}" + (f" · {part['schedule']}" if part["schedule"] else "")
-        lines.append(f"| {name} | {part['title']} | {part['first_pdf_page']}–{part['last_pdf_page']} | {part['rows']} "
-                     f"| {part['parsed']} | {part['unresolved']} | {part['blank_numbered_rows']} |")
+        lines.append(
+            f"| {name} | {part['title']} | {part['first_pdf_page']}–{part['last_pdf_page']} | {part['rows']} "
+            f"| {part['parsed']} | {part['unresolved']} | {part['blank_numbered_rows']} |"
+        )
     if result["unresolved_reasons"]:
         lines += ["", "## Unresolved rows", ""]
         lines += [f"- {reason}: {count}" for reason, count in result["unresolved_reasons"].items()]
-        lines += [f"- PDF page {row['pdf_page']}, Part {row['part']}, row {row['number'] or '(none)'}: "
-                  f"{'; '.join(row['reasons'])} · `{' | '.join(row['cells'].values())}`"
-                  for row in selected(result, unresolved=True)]
+        lines += [
+            f"- PDF page {row['pdf_page']}, Part {row['part']}, row {row['number'] or '(none)'}: "
+            f"{'; '.join(row['reasons'])} · `{' | '.join(row['cells'].values())}`"
+            for row in selected(result, unresolved=True)
+        ]
     lines += ["", "## Checks", ""]
     lines += [f"- {problem}" for problem in result["problems"]] or ["- Headers, page sequence and row numbering agree."]
     lines += ["", "## Pages without a form table", ""]
-    lines += [f"- PDF pages {entry['first_pdf_page']}–{entry['last_pdf_page']}: {entry['label']}"
-              for entry in result["untabulated_pages"]]
+    lines += [
+        f"- PDF pages {entry['first_pdf_page']}–{entry['last_pdf_page']}: {entry['label']}"
+        for entry in result["untabulated_pages"]
+    ]
     if "comparison" in result:
         lines += ["", "## Source copies", "", result["comparison"]["note"], ""]
-        lines += [f"- [{source['url'].split('/')[2]}]({source['url']}) · capture `{source['capture_id']}`"
-                  for source in result["sources"]]
+        lines += [
+            f"- [{source['url'].split('/')[2]}]({source['url']}) · capture `{source['capture_id']}`"
+            for source in result["sources"]
+        ]
     if result.get("retained_rows_by_previous_pdf"):
         lines += ["", "## Retained rows from previous PDF editions", ""]
         lines += [f"- `{digest}` · {count} rows" for digest, count in result["retained_rows_by_previous_pdf"].items()]
@@ -667,7 +921,9 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--collect", action="store_true", help="Save one item per parsed row in one transaction")
     parser.add_argument("--format", choices=("json", "markdown"), default="json")
-    parser.add_argument("--rows", action="store_true", help="Include every row in the JSON instead of unresolved rows only")
+    parser.add_argument(
+        "--rows", action="store_true", help="Include every row in the JSON instead of unresolved rows only"
+    )
     parser.add_argument("--part", type=int, help="With --rows, keep one form part")
     parser.add_argument("--page", type=int, help="With --rows, keep one PDF page")
     args = parser.parse_args()

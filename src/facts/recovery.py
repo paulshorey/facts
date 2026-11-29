@@ -1,4 +1,5 @@
 """Close failed extraction jobs against the item receipts from a reviewed recovery."""
+
 import argparse
 from contextlib import closing
 import json
@@ -18,27 +19,37 @@ def reconcile(store, receipts):
                    JOIN captures c ON c.id=j.capture JOIN sources s ON s.id=c.source WHERE j.id=?""",
                 (job_id,),
             ).fetchone()
-            if (not job or job["state"] not in {"failed", "recovered"}
-                    or job["capture"] != receipt["original_capture_id"] or job["url"] != receipt["url"]):
+            if (
+                not job
+                or job["state"] not in {"failed", "recovered"}
+                or job["capture"] != receipt["original_capture_id"]
+                or job["url"] != receipt["url"]
+            ):
                 raise ValueError(f"Recovery does not match failed job {job_id}")
             ids = receipt["item_ids"]
             if not ids or len(ids) != len(set(ids)) or len(ids) != receipt["rows"]:
                 raise ValueError(f"Incomplete recovery row inventory for {job_id}")
-            rows = store.db.execute("""
+            rows = store.db.execute(
+                """
                 SELECT i.id, i.capture, i.payload, c.source AS capture_source
                 FROM items i LEFT JOIN captures c ON c.id=i.capture
                 WHERE i.topic=? AND i.source=?
                   AND json_extract(i.payload,'$.collection_metadata.extraction_context.type')='failed_chunk_recovery'
                   AND json_extract(i.payload,'$.collection_metadata.extraction_context.original_job_id')=?
-            """, (job["topic"], job["source"], job_id)).fetchall()
+            """,
+                (job["topic"], job["source"], job_id),
+            ).fetchall()
             if {row["id"] for row in rows} != set(ids):
                 raise ValueError(f"Replacement items differ from the catalog for {job_id}")
             cells = 0
             for row in rows:
                 item = json.loads(row["payload"])
                 origin = item["collection_metadata"]["extraction_context"]
-                if (row["capture_source"] != job["source"] or row["capture"] != receipt["capture_id"]
-                        or origin.get("table") != receipt["table"]):
+                if (
+                    row["capture_source"] != job["source"]
+                    or row["capture"] != receipt["capture_id"]
+                    or origin.get("table") != receipt["table"]
+                ):
                     raise ValueError(f"Recovery item {row['id']} cites a different capture or table")
                 cells += len(item["data"]["source_row"]["cells"])
             if not cells or cells != receipt["cells"]:
