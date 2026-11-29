@@ -420,12 +420,16 @@ def _process_schedules(root, chapters, collect, account):
             raise ValueError("The saved FY2027 full Appendix capture is required")
         copies = {c: saved_pdf(db, root, CHAPTER_URL.format(c)) for c in chapters}
         saved = saved_cells(db, volume[0])
-    by_page = defaultdict(list)
+    by_page, titles = defaultdict(list), set()
     for schedule in appendix_scan.scan(volume[2]).schedules:
         by_page[schedule.segments[0]["printed_page"]].append(schedule)
-    saved_in = defaultdict(set)
+        titles.add(schedule.key)
+    saved_in, untitled = defaultdict(set), defaultdict(set)
     for key in saved:
         saved_in[key[:2]].add(key)
+        if key[:2] not in titles:
+            # Saved under a schedule title this reading does not find for the account.
+            untitled[key[0]].add(key[1])
     downloads, reports, unresolved, tables, writes = {}, [], [], [], []
     for chapter in chapters:
         title, url = CHAPTERS[chapter], CHAPTER_URL.format(chapter)
@@ -448,7 +452,9 @@ def _process_schedules(root, chapters, collect, account):
         second = appendix_scan.scan(pdf)
         others = {(s.key, s.segments[0]["printed_page"]): s for s in second.schedules}
         accounts, compared = set(), set()
-        for page in sorted(second.printed_pages):
+        # Every page of the chapter's span, so a page whose number was not read still has its schedules listed.
+        pages = second.printed_pages
+        for page in range(min(pages), max(pages) + 1) if pages else ():
             for schedule in by_page.get(page, []):
                 compared.add((schedule.key, page))
                 if account and schedule.account_code != account:
@@ -474,6 +480,8 @@ def _process_schedules(root, chapters, collect, account):
                         # A saved cell this reading does not produce would be written again under another locator.
                         unread = saved_in[schedule.key] - {cell_key(loc) for loc, _, _ in cells}
                         reasons += [f"saved cell not read: printed page {k[2]}, row {k[3]}, {k[5]}" for k in sorted(unread)]
+                        reasons += [f"saved cells under a schedule title not read for this account: {t}"
+                                    for t in sorted(untitled[schedule.account_code])]
                         status = "conflicts with saved cells" if reasons else "verified"
                 if status != "verified":
                     entry["unresolved"] += 1

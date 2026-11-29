@@ -784,8 +784,11 @@ Cells saved by the earlier commands keep their identities and stored text. The
 general reader matches them by account, schedule, printed page, row and column,
 checks that the printed expression is unchanged, and writes only the cells that
 are missing. A changed expression, or a saved cell of that schedule that the
-reader does not produce at the same locator, stops the schedule as
-`conflicts with saved cells`. Totals in the four neighboring object schedules
+reader does not produce at the same locator or schedule title, stops the
+schedule as `conflicts with saved cells`. The earlier commands do not make that
+check: on a catalog where `--chapters` has already collected a chapter, they
+would save their cells a second time under their own locators, so do not run
+them there. Totals in the four neighboring object schedules
 keep the `Personnel compensation:` subsection in their saved hierarchy; the
 general reader closes a subsection when a row outdents. The top-level heading
 stays in the hierarchy of later rows printed at its own indent until another

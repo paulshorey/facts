@@ -431,7 +431,7 @@ def scan(pdf):
                     table.fail("no schedule title above the header")
             if not ACCOUNT_CODE.fullmatch(code):
                 table.fail(f"unrecognized identification code: {code[:30]}")
-            if not columns or not all(COLUMN.fullmatch(c) for c in columns):
+            if not columns or len(set(columns)) != len(columns) or not all(COLUMN.fullmatch(c) for c in columns):
                 table.fail("unrecognized fiscal columns: " + " | ".join(columns)[:60])
             if schedule.account is None:
                 table.fail("no account title before the schedule")
