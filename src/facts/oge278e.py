@@ -332,6 +332,9 @@ def parse_filing(pdf, filer=FILER):
             problems.append(f"PDF page {number_}: Part {layout.part} follows Part {group['part']}")
         group.update(printed=page["printed_page"], pdf=number_, part=layout.part, total=page["printed_total"])
         part_pages.setdefault(key, []).append(number_)
+        if not page["rows"]:
+            # A header with nothing under it means the body rows or their rules were lost.
+            problems.append(f"PDF page {number_}: the Part {layout.part} table has a header and no rows")
         if page["beside"]:
             problems.append(f"PDF page {number_}: text beside the table: {page['beside'][:2]}")
         if any(re.match(r"\d+(?:\.\d+[a-z]?)?\.?(?:\s|$)", line) for line in page["outside"]):

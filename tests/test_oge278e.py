@@ -196,6 +196,8 @@ def test_unreadable_rows_are_reported_and_never_saved(tmp_path, row, reason):
     ({"page_numbers": {5: 6}}, "printed page 6 of 11 does not follow page 4 of 11"),
     ({"changes": {(8, None): []}, "page_numbers": {10: 9, 11: 10}}, "ends on printed page 10 of 11"),
     ({"unruled_last_row": (9, None)}, "numbered text under the table"),
+    ({"changes": {(3, None): []}}, "PDF page 4: the Part 3 table has a header and no rows"),
+    ({"changes": {(2, "Schedule 1"): []}}, "PDF page 12: the Part 2 table has a header and no rows"),
     ({"changes": {(9, None): [["", "Rolex", "New York, New York", "Ten (10) US Open Tickets", "$25,000.00"]]},
       "unruled_last_row": (9, None)}, "text under the table is not a note"),
     ({"beside": (9, None)}, "text beside the table"),
