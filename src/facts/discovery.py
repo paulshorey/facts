@@ -53,26 +53,61 @@ def followup_objective(topic, query, cutoff):
 
 @exclusive_writer
 def expand_followups(store, topic, limit=15):
-    rows=store.db.execute('SELECT query,origin FROM followups WHERE topic=? ORDER BY rowid', (topic,)).fetchall()
+    """Promote the best-ranked follow-ups to saved searches and record every row's disposition.
+
+    ``followups.rank`` clusters near-duplicates and sets aside queries that need their
+    source chunk, restate the topic, or are covered by a saved search or cataloged
+    source. Promoted queries are searches afterwards, so the next run moves on.
+    """
+    from . import followups
+    from .core import now
+    ranking = followups.rank(store.db, topic)
     cutoff = settings(store, topic).date_to
-    prepared = 0
-    for row in rows:
-        payload={'family':'followup','objective':followup_objective(topic,row[0],cutoff), 'search_queries':[row[0]]}
-        qid=ident('search',topic,payload)
-        if prepared >= limit:
-            break
-        cursor = store.db.execute('INSERT OR IGNORE INTO searches(id,topic,family,payload) VALUES (?,?,?,?)',(qid,topic,'followup',dumps(payload)))
-        prepared += cursor.rowcount
+    chosen = followups.select(ranking['clusters'], limit)
+    for cluster in chosen:
+        payload={'family':'followup','objective':followup_objective(topic,cluster['query'],cutoff), 'search_queries':[cluster['query']]}
+        store.db.execute('INSERT OR IGNORE INTO searches(id,topic,family,payload) VALUES (?,?,?,?)',(ident('search',topic,payload),topic,'followup',dumps(payload)))
+    # Stored after promotion so the table shows the queue as the next run will see it.
+    followups.record(store.db, followups.rank(store.db, topic), now())
+    store.attempt('expand_followups',topic,'succeeded',metadata={'version':followups.VERSION,'promoted':[c['query'] for c in chosen],**followups.summary(ranking)})
     store.db.commit()
-    print(f'{topic}: prepared {prepared} follow-up searches')
+    print(f'{topic}: prepared {len(chosen)} follow-up searches')
+    return chosen
+
+
+def preview_followups(root, topic, limit=25):
+    """Read-only: the next follow-ups a promotion would take, and how the queue divides."""
+    from . import followups
+    from .triage import CatalogReader
+    reader = CatalogReader(root)
+    try:
+        return followups.preview(reader.db, topic, limit)
+    finally:
+        reader.db.close()
+
+
+def main():
+    import argparse
+    from .core import ROOT
+    p=argparse.ArgumentParser();p.add_argument('mode',choices=['links','followups','preview']);p.add_argument('--topic',required=True);p.add_argument('--limit',type=int,default=100)
+    p.add_argument('--json',action='store_true',help='preview: print the full report as JSON')
+    a=p.parse_args()
+    if a.mode == 'preview':
+        # No writer lock, Store, DDL or topic loading: safe during a collection run.
+        report = preview_followups(ROOT, a.topic, a.limit)
+        if a.json:
+            print(json.dumps(report, indent=1, ensure_ascii=False)); return
+        print(json.dumps({k: v for k, v in report.items() if k != 'next'}, ensure_ascii=False))
+        for c in report['next']:
+            print(f"{c['rank']:>5}  score {c['score']:>6.2f}  sources {c['sources']:>2}  similar {c['size']:>3}  {c['query']}")
+        return
+    write(a)
 
 
 @exclusive_writer
-def main():
-    import argparse
+def write(a):
     from .core import Store
-    p=argparse.ArgumentParser();p.add_argument('mode',choices=['links','followups']);p.add_argument('--topic',required=True);p.add_argument('--limit',type=int,default=100)
-    a=p.parse_args();s=Store()
+    s=Store()
     (follow_links if a.mode=='links' else expand_followups)(s,a.topic,a.limit)
 
 
