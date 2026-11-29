@@ -125,6 +125,12 @@ def test_opening_records_the_window_and_queues_runs_without_touching_earlier_sea
     assert again["already_open"] and again["search_runs_queued"] == 0 and counts(store)["search_runs"] == 2
     # Moving the cutoff alone is not extraction work.
     assert core.queue_extraction(store, "topic") == len(list(core.chunks(PAGE))) + 1
+    # An edition with unsent search runs is not left behind: its window would never be searched.
+    write_topic(store.root, date_to="2026-11-25")
+    with pytest.raises(ValueError, match="2 pending search runs"):
+        refresh.open_edition(store, "topic", "2026-11-25")
+    assert counts(store)["editions"] == 1
+    store.db.execute("UPDATE search_runs SET state='succeeded'")
     opened(store, "2026-11-25")
     assert core.queue_extraction(store, "topic") == 0
     write_topic(store.root, date_to=NEW)
@@ -303,6 +309,7 @@ def test_changed_page_queues_only_the_text_earlier_chunks_do_not_cover(store, mo
     assert ("item", late) not in members and ("capture", old_capture) not in members
     # A later edition aligns against the re-fetched capture in turn.
     store.db.execute("UPDATE captures SET acquired='2026-11-21T00:00:00+00:00' WHERE id=?", (new_capture["id"],))
+    store.db.execute("UPDATE search_runs SET state='succeeded'")
     opened(store, "2026-11-25")
     serve(monkeypatch, {TRACKER: "Updated November 25 with one more entry of 9 million dollars.\n" + added + PAGE + "Closing note added at the end of the page, 2026.\n"})
     refetch(store)

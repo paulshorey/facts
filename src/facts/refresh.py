@@ -244,6 +244,11 @@ def open_edition(store, topic, date_to):
         raise ValueError(f"{topic} already has an edition through {known[-1]['date_to']}; a new cutoff must be later")
     if current and current is not known[-1]:
         raise ValueError(f"{topic} has a later edition through {known[-1]['date_to']}; an earlier one cannot be opened again")
+    if known and not current:
+        unsent = len(pending_runs(store.db, topic)[1])
+        if unsent:  # `--search` sends only the latest edition, so these would never cover their window
+            raise ValueError(f"{topic}'s edition through {known[-1]['date_to']} still has {unsent} pending search runs; "
+                             f"send them with `facts refresh --topic {topic} --search --limit {unsent}` before opening the next")
     since = current["previous_date_to"] if current else previous_cutoff(store.db, topic, date_to, definition)  # before the reload below
     store.load_topics()
     edition = core.ident("edition", topic, date_to)

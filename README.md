@@ -271,9 +271,9 @@ keeps its row, title and publication date included; the result as reported is in
 its excerpt capture and headline. A result identical to one the topic already
 saved (URL, title, publication date and excerpts) adds neither a capture nor a
 second headline. A failed run is retried by later `--search` calls, three times at
-most. `--search` sends only the open edition's runs: finish an edition's runs
-before opening the next, or the runs left behind are never sent and those searches
-skip that window. Searches that have never run (state `queued`/`failed`) belong
+most. `--search` sends only the open edition's runs, so `--open` refuses a later
+cutoff while the open edition still has runs to send; a run that failed three
+times no longer holds it back. Searches that have never run (state `queued`/`failed`) belong
 to `facts search`, and follow-up searches are not run again by an edition.
 
 **Re-fetch.** `capture --refetch` selects sources whose latest readable direct
