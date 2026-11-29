@@ -246,7 +246,8 @@ deterministic, no model calls) instead of taking rows in insertion order:
   which includes every earlier promotion) and `cataloged_source` (a cataloged source's
   title already contains it).
 - A batch takes the top candidates, at most two per suggesting source, so one long
-  document cannot fill it.
+  document cannot fill it. It skips a candidate that shares a document identifier or
+  half its words with one already taken; that query waits for a later batch.
 
 Nothing is deleted from `followups`. Each `discovery followups` run rewrites the
 topic's rows in `followup_rankings` (cluster, representative, disposition, score,

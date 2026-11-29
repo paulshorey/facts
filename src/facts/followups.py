@@ -23,6 +23,10 @@ CATALOGED_OVERLAP = 0.85
 # A promotion batch takes at most this many queries suggested by the same source, so
 # one long document cannot fill it.
 PER_SOURCE = 2
+# A batch also skips a query that shares a document identifier or this share of its
+# words with one already taken: a second question about the same report waits for the
+# next batch, by which time the first search may have answered it.
+BATCH_OVERLAP = 0.5
 
 DISPOSITIONS = ("candidate", "duplicate", "needs_source_context", "restates_topic", "already_searched", "cataloged_source")
 # Share of a query's words that are the topic's own title/request words (periods and
@@ -48,7 +52,7 @@ SOURCE_CONTEXT = re.compile(r"""
   | \b(?:source|supplied)\ chunk\b | \bshown\ as\ blank\b | \bcolumn\ alignment\b | \bcomplete\ headline\b
   | \b(?:rest|remainder|continuation|beginning|start|end)\ of\ (?:the|this)\ (?:sentence|table|article|document|page|paragraph|list|schedule|fragment|excerpt)\b
   | \bfootnotes?\ [a-z0-9]\b
-  | \bthis\ (?:[\w'-]+\ ){0,5}(?:account|heading|table|schedule|chart|list|section|program|entry|line|row|figure|form|filing|document|chunk|source)\b
+  | \bthis\ (?:[\w'-]+\ ){0,5}(?:account|heading|table|schedule|chart|list|section|program|entry|line|row|figure|form|filing|document|chunk|source|disclosure|report|statement)\b
   | \b(?:full|complete|source|original|underlying)\ (?:source\ )?(?:document|filing)\b | \bin\ (?:the\ )?source\b
   | \bthese\ (?:pages|rows|lines|entries|transactions|figures|columns|items|tables|accounts|values)\b
   | \b(?:confirm|clarify|verify|determine|identify)\ (?:the\ )?(?:units?|scale|fiscal\ years?|columns?)\b
@@ -71,7 +75,7 @@ ACRONYM = re.compile(r"\b[A-Z][A-Z&]{1,6}\b")
 GENERIC_ACRONYMS = {"US", "USA", "FY", "CEO", "II", "III", "IV", "PDF", "USD"}
 PROPER = re.compile(r"(?<![.?!:]\s)(?<!^)\b[A-Z][a-z]+(?:\s+(?:of|the|and|for|on)\s+[A-Z][a-z]+|\s+[A-Z][a-z]+)+")
 PERIOD = re.compile(r"\b(?:(?:19|20)\d{2}|FY\ ?\d{2,4}|Q[1-4])\b")
-PERIOD_WORD = re.compile(r"(?:fy)?\d[\d.\-/]*")
+PERIOD_WORD = re.compile(r"(?:fy)?\d[\d.\-/]*|fy")
 QUESTION = re.compile(r"^\s*(?:what|which|who|whom|when|where|why|how|is|are|was|were|did|does|do|can)\b|\?\s*$", re.I)
 
 
@@ -79,7 +83,7 @@ def words(text):
     """Distinguishing words of a query or title: case-folded, without request phrasing."""
     found = re.findall(r"[a-z0-9]+(?:[.\-/][a-z0-9]+)*", text.casefold().replace("’", "'").replace("'s ", " "))
     # Plurals fold together so "estimates by economists" repeats "economist estimate".
-    found = (w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in found)
+    found = (w[:-3] + "y" if len(w) > 4 and w.endswith("ies") else w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in found)
     return frozenset(w for w in found if w not in FILLER and (len(w) > 1 or w.isdigit()))
 
 
@@ -232,7 +236,8 @@ def rank(db, topic):
         value = round(2 * math.log2(len(sources)) + points, 3)
         clusters.append({"cluster": f"{topic}:{rows[anchor]['rowid']}", "query": rows[lead]["query"], "rowid": rows[lead]["rowid"],
                          "disposition": disposition, "score": value, "sources": len(sources), "size": len(indexes),
-                         "specificity": reasons, "evidence": evidence, "origin_sources": sources, "members": indexes, "lead": lead})
+                         "specificity": reasons, "evidence": evidence, "origin_sources": sources, "members": indexes, "lead": lead,
+                         "words": rows[lead]["words"], "identifiers": frozenset(m.group().casefold() for m in IDENTIFIER.finditer(rows[lead]["query"]))})
     clusters.sort(key=lambda c: (c["disposition"] != "candidate", -c["score"], -c["sources"], -c["size"], c["rowid"]))
     position = 0
     for cluster in clusters:
@@ -256,20 +261,30 @@ def rank(db, topic):
 
 
 def select(clusters, limit, per_source=PER_SOURCE):
-    """The next ``limit`` candidates in rank order, at most ``per_source`` per suggesting source."""
-    used, chosen = defaultdict(int), []
+    """The next ``limit`` candidates: distinct subjects, at most ``per_source`` per suggesting source.
+
+    Candidates held back by those two limits fill the batch, in rank order, only when
+    nothing else is left.
+    """
+    used, chosen, held = defaultdict(int), [], []
     for cluster in clusters:
         if len(chosen) >= limit:
             break
         if cluster["disposition"] != "candidate":
             continue
+        tokens = cluster["words"]
         # A lead suggested by several sources is limited only when all of them are spent.
-        if all(used[s] >= per_source for s in cluster["origin_sources"]):
+        spent = all(used[s] >= per_source for s in cluster["origin_sources"])
+        repeats = any(cluster["identifiers"] & other["identifiers"] or
+                      (min(len(tokens), len(other["words"])) >= 3 and len(tokens & other["words"]) / min(len(tokens), len(other["words"])) >= BATCH_OVERLAP)
+                      for other in chosen)
+        if spent or repeats:
+            held.append(cluster)
             continue
         for source in cluster["origin_sources"]:
             used[source] += 1
         chosen.append(cluster)
-    return chosen
+    return chosen + held[:max(0, limit - len(chosen))]
 
 
 def summary(ranking):

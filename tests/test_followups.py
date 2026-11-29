@@ -83,14 +83,20 @@ def test_queries_differing_in_their_rare_word_are_separate_leads(tmp_path):
     assert next(c for c in ranking["clusters"] if c["size"] == 2)["sources"] == 2
 
 
-def test_selection_limits_queries_from_one_source_per_batch(tmp_path):
-    queries = [(f"Agency {name} budget justification report FY 2027", "long-document") for name in ("ABC", "DEF", "GHI", "JKL")]
-    queries.append(("What happened next?", "other"))
-    store = catalog(tmp_path, queries)
-    ranking = followups.rank(store.db, "topic")
+def test_selection_spreads_a_batch_across_sources_and_subjects(tmp_path):
+    subjects = ("NIH grants database", "Pentagon audit report", "Amtrak ridership dataset", "Medicare trustees report")
+    queries = [(f"{subject} FY 2027", "long-document") for subject in subjects]
+    queries += [("GAO-26-108694 improper payments table 1 program names", "x"), ("GAO-26-108694 figure 2 percentages by agency", "y"),
+                ("What happened next?", "other")]
+    ranking = followups.rank(catalog(tmp_path, queries).db, "topic")
+    assert sum(c["disposition"] == "candidate" for c in ranking["clusters"]) == 7
     chosen = followups.select(ranking["clusters"], 4)
-    assert len(chosen) == 3 and sum(c["query"].startswith("Agency") for c in chosen) == followups.PER_SOURCE
-    assert [c["rank"] for c in chosen] == [1, 2, 5]
+    # One query per report identifier and two per source, even though five outrank the question.
+    assert sum("GAO-26-108694" in c["query"] for c in chosen) == 1
+    assert sum(c["query"].endswith("FY 2027") for c in chosen) == followups.PER_SOURCE
+    assert chosen[-1]["query"] == "What happened next?"
+    # Held-back candidates still fill a batch when nothing else is left.
+    assert len(followups.select(ranking["clusters"], 7)) == 7
 
 
 def test_promotion_takes_the_top_ranked_and_records_dispositions_without_deleting(tmp_path):
