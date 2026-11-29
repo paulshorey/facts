@@ -400,7 +400,10 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
                 report(status, header)
                 # The body can still fail after the host has given us a deadline.
                 if header and transient_status(status):
-                    cooldown = host_cooldown(host, header)
+                    asked = host_cooldown(host, header)
+                    # A retry can be redirected to another host; keep whichever deadline runs longer.
+                    if cooldown.get("cooldown_host") in (None, host) or asked.get("cooldown_until", "") > cooldown["cooldown_until"]:
+                        cooldown = asked
                 elif cooldown.get("cooldown_host") == host:
                     cooldown = {}
             yield headers_received
