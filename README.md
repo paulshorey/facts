@@ -512,7 +512,10 @@ items and follow-ups it yields name that artifact.
   `structured_packet_item` locator. Its source is the first of `citation_url`,
   `source_url`, `url`, the first of `source_urls`, or the `sources` entry named by
   `source_id`; the other `source_urls` are added as further references. An item
-  that supplies none is kept without a source.
+  that supplies none is kept without a source. An entry's `id` identifies it
+  within the packet: a second entry with the same `id` replaces the first in the
+  catalog (the saved packet keeps both), so give distinct observations distinct
+  `id` values or leave `id` out.
 - `datasets` entries add their `download_url` or `url` as `dataset-lead` sources;
   this step adds no capture or item. An HTTP(S) URL here that carries credentials
   or has no host stops the import instead of being skipped.
