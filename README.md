@@ -61,8 +61,19 @@ pending work; do not delete storage to restart a campaign.
 .venv/bin/facts export
 ```
 
-`capture` targets source URLs without a recorded direct capture. HTTP error
-responses are retained; `fallback` uses Parallel Extract for sources without a
+`capture` targets source URLs without a settled direct capture: new sources
+first, then earlier transient failures (HTTP 408/425/429/5xx, timeouts and
+connection errors). It sends one request at a time per host, at least a second
+apart, and honors `Retry-After`. A transient outcome is retried up to three
+times within a run (waits capped at 30 seconds) and stays eligible for later
+runs until the source has five recorded `capture` attempts. When a host keeps
+answering 429, its remaining sources are left for the next run without being
+charged an attempt; when a host keeps timing out, they get one request each.
+Other 4xx responses, oversized bodies and rejected destinations are final.
+HTTP error responses are retained and never deleted; eligibility is derived
+from the saved captures and attempts. `capture --dry-run` reads the catalog and
+prints how many sources a run would select, by reason, without fetching or
+writing. `fallback` uses Parallel Extract for sources without a
 successful readable capture. An excerpt remains usable when full retrieval fails.
 `normalize` requires one explicit topic, positive `--limit`, and explicit
 `--max-cost-usd`. Configure current model rates in `FACTS_EXTRACT_INPUT_RATE` and
