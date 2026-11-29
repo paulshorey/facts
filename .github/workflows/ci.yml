@@ -47,6 +47,9 @@ jobs:
       - name: Lint
         run: python -m ruff check --output-format=github .
 
+      - name: Format check
+        run: python -m ruff format --check .
+
       - name: Compile
         run: python -m compileall -q src
 
