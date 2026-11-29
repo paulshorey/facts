@@ -8,6 +8,26 @@
   "languages": [
     "en"
   ],
+  "collection": {
+    "discovery": {
+      "link_hosts": ["gov", "edu", "aarp.org", "caregiving.org", "oecd.org", "ilo.org", "un.org", "urban.org", "pewresearch.org", "kff.org", "nber.org"]
+    },
+    "grouping": {
+      "stopwords": ["care", "caregiving", "caregiver", "caregivers", "unpaid", "people", "adults", "time", "percent", "average", "year", "survey"],
+      "actions": ["provid", "spend", "spent", "estimat", "increas", "decreas", "declin", "revis", "publish", "releas", "exclud", "includ"]
+    },
+    "categories": [
+      {"id": "eldercare", "terms": ["eldercare", "elder care", "older adult", "aging", "dementia", "alzheimer"]},
+      {"id": "childcare", "terms": ["childcare", "child care", "children", "secondary childcare"]},
+      {"id": "disability-illness", "terms": ["disab", "chronic", "illness", "special needs"]},
+      {"id": "time-estimates", "terms": ["hours per", "minutes per", "hours a", "time use", "atus", "time spent"]},
+      {"id": "caregiver-counts", "terms": ["million caregivers", "number of caregivers", "prevalence", "share of"]},
+      {"id": "denominators-methods", "terms": ["denominator", "sample", "methodolog", "definition", "reference period", "respondent", "sipp", "brfss"]},
+      {"id": "demographics", "terms": ["women", "men and", "men who", "men provid", "men spen", "men report", "men's", "gender", "race", "income", "age group", "sandwich generation"]},
+      {"id": "economic-value", "terms": ["economic value", "replacement cost", "opportunity cost", "wage", "valuation", "lost earnings"]},
+      {"id": "other", "terms": []}
+    ]
+  },
   "searches": [
     {
       "family": "primary-series",

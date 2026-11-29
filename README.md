@@ -42,6 +42,47 @@ to the lockfile.
 The global last30days and Parallel deep-research skills remain independently
 maintained in `~/.agents/skills`.
 
+## Topic definitions
+
+Each `topics/<slug>.json` holds what a topic asks for (`title`, `request`,
+`date_from`, `date_to`, `languages`), its `searches`, and an optional `collection`
+block that configures the collector's own stages for that topic:
+
+```json
+"collection": {
+  "discovery": {"link_hosts": ["gov", "edu", "nerc.com"]},
+  "grouping": {"stopwords": ["electric", "outage"], "actions": ["interrupt", "restor"]},
+  "categories": [{"id": "duration", "terms": ["saidi", "caidi"]}, {"id": "other", "terms": []}]
+}
+```
+
+| Setting | Used by | Without it |
+| --- | --- | --- |
+| `discovery.link_hosts` | `discovery links`: domain suffixes whose linked pages are followed (`gao.gov` covers `www.gao.gov`; `gov` covers every `.gov` host). Replaces the default. | `gov`, `edu`, `mil`, `int` |
+| `discovery.link_extensions` | `discovery links`: linked files followed on any host. Replaces the default. | `.pdf`, `.xlsx`, `.csv`, `.json` |
+| `grouping.stopwords` | Occurrence grouping: words so common in the topic's titles that sharing them says nothing. Added to the generic grammatical and reporting words. | generic words only |
+| `grouping.actions` | Occurrence grouping: word prefixes naming what happened; titles naming different ones are not grouped. Replaces the default. | a general list (`announc`, `approv`, `increas`, ...) |
+| `categories` | Ordered category taxonomy for organized observations and the semantic prompt. End it with an `other` entry that has no terms. | every observation is `other` |
+
+Defaults and validation are in `src/facts/topic_config.py`; an unknown key in
+`collection`, a blank entry, a repeated category `id` or a taxonomy that does not end
+with `other` fails `facts init` and every collector command; so does a topic file
+that cannot be parsed. The checked-out topic
+file is authoritative, so settings apply without first reloading topics into the
+catalog. A new topic works with no `collection` block and improves when given one.
+
+`collection` and `searches` are never sent to a model and are not part of extraction
+job identity, so editing them re-queues nothing. They do steer derived work for that
+topic: changing `grouping` changes which grouping decisions are requested, and
+changing `categories` changes the input of every semantic job submitted afterwards,
+so an `organize` run can pay again for that topic. A category edit is not applied
+retroactively: observations, table series and semantic results already organized
+keep the categories they were given until their input or the adapter version
+changes. Editing `title`, `request`, `date_from` or
+`languages` changes the extraction context and re-queues the topic's corpus.
+`tests/test_topic_config.py` pins the two original topics' effective settings and
+context digests for this reason.
+
 ## Collect and continue
 
 Topic definitions contain the original requests, date scope, and concrete search
@@ -126,7 +167,7 @@ older failed attempts.
 
 A queued chunk is the same job while its topic, capture, chunk text, prompt
 version, model and request context are unchanged. The request context is the
-topic file without `searches` (never sent to the model) and `date_to` (it ends the
+topic file without `searches` and `collection` (never sent to the model) and `date_to` (it ends the
 collection window; the prompt excludes only pre-period events). Adding or editing
 search families, or moving `date_to`, therefore queues nothing for chunks that
 already have a job. Changing `title`, `request`, `date_from` or `languages` is a new
@@ -177,9 +218,12 @@ is applied. Budget authority, outlays, tax expenditures and different estimates
 remain separate observations. Account rows can overlap and include offsets; the
 collector does not add them into a grand total.
 
-`discovery links` adds relevant linked documents to the frontier. `discovery
-followups` promotes a bounded set of extracted research leads into saved search
-tasks. Search and capture commands then process the expanded frontier.
+`discovery links` adds relevant linked documents to the frontier: pages on the
+topic's `link_hosts` and linked PDF/XLSX/CSV/JSON files (see
+[Topic definitions](#topic-definitions)). `discovery followups` promotes a bounded
+set of extracted research leads into saved search tasks; each search objective
+ends with the topic's `date_to` as its evidence cutoff, or has none when `date_to`
+is null. Search and capture commands then process the expanded frontier.
 
 ## Storage and exports
 

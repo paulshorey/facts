@@ -160,6 +160,8 @@ class Store:
     def load_topics(self):
         for path in sorted((self.root / "topics").glob("*.json")):
             topic = json.loads(path.read_text())
+            from .topic_config import resolve
+            resolve(topic)  # reject a malformed ``collection`` block before storing it
             self.db.execute("INSERT INTO topics VALUES (?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", (topic["slug"], dumps(topic)))
             for query in topic.get("searches", []):
                 qid = ident("search", topic["slug"], query)
@@ -594,11 +596,14 @@ def chunks(text, size=14000):
 # chunk. ``date_to`` only ends the collection window: the prompt excludes pre-period
 # events, never later ones, so moving it re-extracts nothing already captured.
 IDENTITY_EXEMPT_FIELDS = ("date_to",)
+# Topic fields that configure the collector and never reach a model: search definitions
+# and the ``collection`` block (``topic_config``). Editing them re-queues nothing.
+NON_PROMPT_FIELDS = ("searches", "collection")
 
 
 def extraction_context(topic):
-    """Topic fields sent with every extraction request. Search definitions are not."""
-    return {k: v for k, v in topic.items() if k != "searches"}
+    """Topic fields sent with every extraction request. Collector configuration is not."""
+    return {k: v for k, v in topic.items() if k not in NON_PROMPT_FIELDS}
 
 
 def context_identity(topic):
@@ -695,7 +700,7 @@ EXTRACTION_MAX_TOKENS = 12000
 
 def extraction_body(chunk, topic, max_tokens=EXTRACTION_MAX_TOKENS):
     schema = Extraction.model_json_schema()
-    return {"model": MODEL, "messages": [{"role": "system", "content": EXTRACTION_PROMPT}, {"role": "user", "content": dumps({"topic": topic, "source_text": chunk})}], "temperature": 0, "max_tokens": max_tokens,
+    return {"model": MODEL, "messages": [{"role": "system", "content": EXTRACTION_PROMPT}, {"role": "user", "content": dumps({"topic": extraction_context(topic), "source_text": chunk})}], "temperature": 0, "max_tokens": max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {"name": "Extraction", "schema": schema}}, "reasoning_effort": 256}
 
 

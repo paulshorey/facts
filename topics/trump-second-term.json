@@ -8,6 +8,28 @@
   "languages": [
     "en"
   ],
+  "collection": {
+    "discovery": {
+      "link_hosts": ["reuters.com", "apnews.com", "nytimes.com", "washingtonpost.com", "propublica.org", "citizen.org", "citizensforethics.org", "gao.gov", "cbo.gov", "treasury.gov", "whitehouse.gov", "congress.gov", "house.gov", "senate.gov", "usaspending.gov"]
+    },
+    "grouping": {
+      "stopwords": ["trump", "donald", "president", "family", "us", "federal", "government", "million", "billion", "dollars"],
+      "actions": ["invest", "contract", "pardon", "lawsuit", "settlement", "deni", "purchas", "tariff", "announce", "dinner", "donat", "loan", "disclos", "appoint", "payment", "trade", "fundrais", "sold", "acqui"]
+    },
+    "categories": [
+      {"id": "crypto", "terms": ["crypto", "bitcoin", "stablecoin", "memecoin", "token"]},
+      {"id": "world-liberty", "terms": ["world liberty", "world-liberty", "usd1"]},
+      {"id": "trading", "terms": ["trading", "trades", "tariff", "futures", "options"]},
+      {"id": "business-deals", "terms": ["investment", "real estate", "hotel", "merger", "deal"]},
+      {"id": "access-payments", "terms": ["lobbying", "donor", "dinner", "sponsor", "fundrais"]},
+      {"id": "contracts", "terms": ["contract", "procurement", "pentagon", "powerus"]},
+      {"id": "regulatory-actions", "terms": ["regulator", "enforcement", "sec", "pardon", "lawsuit", "settlement"]},
+      {"id": "disclosures", "terms": ["disclosure", "financial interest", "ownership", "ethics"]},
+      {"id": "appointments", "terms": ["appointment", "appointed", "nominee", "adviser"]},
+      {"id": "foreign-projects", "terms": ["foreign", "qatar", "saudi", "uae", "serbia", "albania", "oman"]},
+      {"id": "other", "terms": []}
+    ]
+  },
   "searches": [
     {
       "family": "overview",

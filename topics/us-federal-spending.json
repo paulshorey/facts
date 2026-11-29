@@ -8,6 +8,37 @@
   "languages": [
     "en"
   ],
+  "collection": {
+    "discovery": {
+      "link_hosts": ["reuters.com", "apnews.com", "nytimes.com", "washingtonpost.com", "propublica.org", "citizen.org", "citizensforethics.org", "gao.gov", "cbo.gov", "treasury.gov", "whitehouse.gov", "congress.gov", "house.gov", "senate.gov", "usaspending.gov"]
+    },
+    "grouping": {
+      "stopwords": ["trump", "donald", "president", "family", "us", "federal", "government", "million", "billion", "dollars"],
+      "actions": ["invest", "contract", "pardon", "lawsuit", "settlement", "deni", "purchas", "tariff", "announce", "dinner", "donat", "loan", "disclos", "appoint", "payment", "trade", "fundrais", "sold", "acqui"]
+    },
+    "categories": [
+      {"id": "social-security", "terms": ["social security"]},
+      {"id": "medicare", "terms": ["medicare"]},
+      {"id": "medicaid", "terms": ["medicaid"]},
+      {"id": "health", "terms": ["health"]},
+      {"id": "defense", "terms": ["defense", "defence", "military", "pentagon"]},
+      {"id": "interest", "terms": ["interest", "servicing the debt"]},
+      {"id": "income-security", "terms": ["income security", "snap", "unemployment", "nutrition"]},
+      {"id": "veterans", "terms": ["veteran"]},
+      {"id": "education", "terms": ["education", "student"]},
+      {"id": "transport", "terms": ["transport", "highway", "airport", "infrastructure"]},
+      {"id": "energy-environment", "terms": ["energy", "environment", "climate", "natural resources"]},
+      {"id": "immigration", "terms": ["immigration", "detention", "border", "deportation"]},
+      {"id": "foreign-aid", "terms": ["foreign aid", "foreign assistance", "international affairs"]},
+      {"id": "agriculture", "terms": ["agriculture", "farm", "crop"]},
+      {"id": "justice-government", "terms": ["justice", "prison", "court", "general government"]},
+      {"id": "tax-expenditures", "terms": ["tax expenditure", "tax credit", "revenue loss"]},
+      {"id": "doge", "terms": ["doge", "government efficiency"]},
+      {"id": "waste-fraud", "terms": ["fraud", "improper payment", "waste"]},
+      {"id": "taxpayer-costs", "terms": ["taxpayer", "golf", "air force one"]},
+      {"id": "other", "terms": []}
+    ]
+  },
   "searches": [
     {
       "family": "overview",
