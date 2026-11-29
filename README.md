@@ -906,8 +906,9 @@ these disagreements stops `--collect` before an item is saved. A printed attachm
 reference must name a schedule that was read for that part, even when the pointer
 shares a row with other values or the row has no printed number.
 
-The same holds for text beside the table, numbered text under its last rule,
-and a page that names a part or schedule but yields no table. An unnumbered row
+The same holds for text beside the table, text under its last rule that is
+numbered or is not a note opening with `*`, and a page that names a part or
+schedule but yields no table. An unnumbered row
 holding only its first text cell is read as an account or section label, not a
 row. Each part's summary lists its distinct labels for review.
 
@@ -915,7 +916,8 @@ A row is unresolved, reported with its reason and left unsaved, when it has no
 printed number, lacks a required cell, has text across a column rule, or holds a
 date, transaction type, EIF entry or amount the reader does not recognize.
 Blank numbered rows of the form and rows that state only `N/A` or
-`See attached Schedule 1` yield no item. `rows_total` counts filled rows only;
+`See attached Schedule 1` yield no item, and are unresolved when their printed
+number is not readable. `rows_total` counts filled rows only;
 `rows_blank` and `rows_placeholder` report the others beside it. A table page
 whose filer name cell names someone else, or cannot be located, stops
 collection. A blank name cell is tolerated. A copy with different bytes is cited by its own printed
@@ -942,7 +944,8 @@ three have the same bytes, as did the official OGE copy fetched on November 28,
 2026, so they confirm the file and cannot cross-check a reading. Items cite the
 OGE capture first and the other two as additional references. If a later
 capture differs in bytes, each distinct PDF is parsed separately and collection
-stops unless they agree row for row.
+stops unless they agree row for row, including the blank rows, placeholders
+and labels that yield no item.
 
 Measured on November 28, 2026 (SHA-256 `84b5987e…977ca402`, 927 pages):
 

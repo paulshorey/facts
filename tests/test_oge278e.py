@@ -196,6 +196,8 @@ def test_unreadable_rows_are_reported_and_never_saved(tmp_path, row, reason):
     ({"page_numbers": {5: 6}}, "printed page 6 of 11 does not follow page 4 of 11"),
     ({"changes": {(8, None): []}, "page_numbers": {10: 9, 11: 10}}, "ends on printed page 10 of 11"),
     ({"unruled_last_row": (9, None)}, "numbered text under the table"),
+    ({"changes": {(9, None): [["", "Rolex", "New York, New York", "Ten (10) US Open Tickets", "$25,000.00"]]},
+      "unruled_last_row": (9, None)}, "text under the table is not a note"),
     ({"beside": (9, None)}, "text beside the table"),
     ({"untitled": (2, "Schedule 1")}, "no table was read for Schedule 1"),
     ({"with_schedule": False}, "Part 2 points to Schedule 1, which was not read"),
@@ -295,6 +297,11 @@ def test_distinct_copies_must_agree_row_for_row(tmp_path):
     with pytest.raises(ValueError, match="disagree"):
         run(root, collect=True)
     assert items(root) == []
+    # A difference in a row that yields no item is still a disagreement.
+    root = catalog(tmp_path / "placeholder", (OFFICIAL, filing()), (MIRROR, filing({(4, None): [["1.", "None"]]})))
+    with pytest.raises(ValueError, match="disagree"):
+        run(root, collect=True)
+    assert items(root) == []
 
 
 def test_each_copy_is_cited_by_its_own_printed_page(tmp_path):
@@ -328,6 +335,12 @@ def test_page_without_a_located_name_cell_stops_collection(tmp_path):
 def test_lone_entry_outside_the_first_column_is_not_a_placeholder():
     parsed = oge278e.parse_filing(filing({(8, None): [["1.", "", "N/A"]]}))
     assert parsed["rows_placeholder"] == 2 and parsed["unresolved_reasons"] == {"missing amount": 1, "missing creditor": 1}
+
+
+def test_blank_or_placeholder_row_needs_a_readable_number():
+    parsed = oge278e.parse_filing(filing({(1, None): [DEFAULT[(1, None)][0], ["?."]], (4, None): [["I.", "N/A"]]}))
+    assert parsed["unresolved_reasons"] == {"unrecognized row number": 2}
+    assert (parsed["rows_blank"], parsed["rows_placeholder"]) == (0, 1)
 
 
 def test_label_outside_a_sectioned_part_is_unresolved():

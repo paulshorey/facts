@@ -337,6 +337,9 @@ def parse_filing(pdf, filer=FILER):
         if any(re.match(r"\d+(?:\.\d+[a-z]?)?\.?(?:\s|$)", line) for line in page["outside"]):
             # A numbered line under the last rule is a row the rules did not enclose.
             problems.append(f"PDF page {number_}: numbered text under the table: {page['outside'][:2]}")
+        elif page["outside"] and not page["outside"][0].startswith("*"):
+            # Only a printed note, which opens with an asterisk, belongs under the table.
+            problems.append(f"PDF page {number_}: text under the table is not a note: {page['outside'][:2]}")
         if page["outside"]:
             labels.append({"part": layout.part, "schedule": layout.schedule, "pdf_page": number_,
                            "kind": "outside_table", "text": " ".join(page["outside"])})
@@ -379,6 +382,9 @@ def parse_filing(pdf, filer=FILER):
             if extra:
                 reasons.append("text outside the form's columns")
             match = NUMBER.fullmatch(texts[0])
+            if (placeholder or blank) and not match:
+                # A row that reports nothing still needs a readable printed number.
+                reasons.append("unrecognized row number")
             if match and match[1]:
                 whole = int(match[1])
                 expected = None if run["whole"] is None else run["whole"] + 1
@@ -519,8 +525,9 @@ def earlier_items(root, sources, topic):
 
 
 def comparable(parsed):
+    """The filled rows, and per part the blank row count, placeholder text and labels that yield no item."""
     return [{key: row[key] for key in ("part", "schedule", "pdf_page", "page_row", "number", "section", "cells",
-                                       "status")} for row in parsed["rows"]]
+                                       "status")} for row in parsed["rows"]], parsed["parts"], parsed["labels"]
 
 
 def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
