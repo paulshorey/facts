@@ -902,7 +902,8 @@ that contains it, so a wrapped cell stays with its row. It checks the printed
 header of every page against the form part, the `Page N of M` sequence of the
 form and of the attached Schedule 1, the order of the parts and the printed row
 numbers. Numbering restarts only under a new printed account label. Any of
-these disagreements stops `--collect` before an item is saved.
+these disagreements stops `--collect` before an item is saved. A printed attachment
+reference must name a schedule that was read for that part.
 
 The same holds for text beside the table, numbered text under its last rule,
 and a page that names a part or schedule but yields no table. An unnumbered row
@@ -926,7 +927,10 @@ dropped, so `$ 38,537,526` is a positive figure. Transaction dates keep the
 printed form beside an ISO date. An item identity derives from the PDF digest,
 part, page and row, so a rerun does not duplicate and a changed reading of the
 same row updates it in place. A row saved earlier that a later reading no
-longer yields is kept and listed under `row_items_not_in_this_reading`.
+longer yields is kept and listed under `row_items_not_in_this_reading`. Both this
+list and the before-run counts include earlier PDF editions at the filing’s source
+URLs. A refreshed PDF with a new digest retains its own citations and row IDs.
+Collection groups retained counts by earlier PDF digest in `retained_rows_by_previous_pdf`.
 
 The catalog holds three captures of the filing, from OGE, CNBC and CREW. All
 three have the same bytes, as did the official OGE copy fetched on November 28,

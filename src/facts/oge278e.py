@@ -79,7 +79,9 @@ NUMBER = re.compile(r"(\d+)\.?|(\d+)\.(\d+)([a-z]?)")
 MONEY = r"\$?\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?)"
 CURRENCIES = {"EURO": "EUR", "GBP": "GBP"}
 # A numbered row holding only one of these reports nothing itself.
-PLACEHOLDER = re.compile(r"N/A|None|See attached .+", re.I)
+EMPTY_ENTRY = re.compile(r"N/A|None", re.I)
+ATTACHMENT_PREFIX = re.compile(r"See\s+attached\b", re.I)
+SCHEDULE_REFERENCE = re.compile(r"See\s+attached\s+(Schedule\s+\w+)\.?", re.I)
 
 
 def number(text):
@@ -273,6 +275,7 @@ def parse_filing(pdf, filer=FILER):
     if not filer_found:
         problems.append(f"The filer name {filer!r} is not printed in the PDF")
     previous = {}
+    schedule_references = []
     state = {}
     for page in pages:
         key = (page["part"], page["schedule"])
@@ -346,7 +349,17 @@ def parse_filing(pdf, filer=FILER):
                     run.update(section=text, fresh=True)
                 continue
             blank = bool(texts[0]) and not filled and not extra
-            placeholder = bool(texts[0]) and len(filled) == 1 and not extra and PLACEHOLDER.fullmatch(filled[0])
+            placeholder = False
+            if texts[0] and len(filled) == 1 and not extra:
+                entry = filled[0]
+                placeholder = bool(EMPTY_ENTRY.fullmatch(entry))
+                if ATTACHMENT_PREFIX.match(entry):
+                    placeholder = True
+                    reference = SCHEDULE_REFERENCE.fullmatch(entry)
+                    if reference:
+                        schedule_references.append((layout.part, " ".join(reference[1].split())))
+                    else:
+                        problems.append(f"PDF page {number_}: unrecognized attachment reference {entry!r}")
             reasons = (["no printed row number"] if not texts[0] else
                        [] if placeholder or blank else check_row(layout, row))
             if extra:
@@ -376,10 +389,10 @@ def parse_filing(pdf, filer=FILER):
     for part in range(1, 10):
         if (part, None) not in part_pages:
             problems.append(f"Part {part} is missing")
-    for row in rows:
-        pointer = re.fullmatch(r"See attached (Schedule \w+)", next(iter(row["fields"].values())), re.I)
-        if row["status"] == "placeholder" and pointer and (row["part"], pointer[1]) not in part_pages:
-            problems.append(f"Part {row['part']} points to {pointer[1]}, which was not read")
+    read_schedules = {(part, schedule.casefold()) for part, schedule in part_pages if schedule}
+    for part, schedule in schedule_references:
+        if (part, schedule.casefold()) not in read_schedules:
+            problems.append(f"Part {part} points to {schedule}, which was not read")
     for schedule, group in previous.items():
         if group["printed"] != group["total"]:
             problems.append(f"{schedule or 'The form'} ends on printed page {group['printed']} of {group['total']}")
@@ -473,12 +486,12 @@ def saved_copies(root, urls=URLS):
     return copies
 
 
-def earlier_items(root, captures, topic):
-    """Count the model-itemized entries and the rows already saved from the same captures. Read-only."""
-    marks = ",".join("?" * len(captures))
+def earlier_items(root, sources, topic):
+    """Count the model-itemized entries and the rows already saved from all editions at these source URLs."""
+    marks = ",".join("?" * len(sources))
     with closing(sqlite3.connect((root / "storage/catalog.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
         counts = dict(db.execute(f"""SELECT json_extract(payload, '$.collection_metadata.extraction_context.type'),
-            count(*) FROM items WHERE topic=? AND capture IN ({marks}) GROUP BY 1""", (topic, *captures)))
+            count(*) FROM items WHERE topic=? AND source IN ({marks}) GROUP BY 1""", (topic, *sources)))
     return {"model_itemized": counts.get("extracted_chunk", 0), "table_rows": counts.get("pdf_table_row", 0)}
 
 
@@ -510,7 +523,8 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
             "note": ("Distinct saved PDFs were parsed separately and agree row for row." if len(digests) > 1 else
                      "Every saved capture has the same bytes, so the copies confirm the file and cannot "
                      "cross-check the reading of any row.")}
-        first["saved_items_before_this_run"] = earlier_items(root, [cid for _, _, cid, _ in copies], topic)
+        source_ids = [sid for _, sid, _, _ in copies]
+        first["saved_items_before_this_run"] = earlier_items(root, source_ids, topic)
         if collect:
             if first["problems"]:
                 raise ValueError(f"The filing failed its checks; nothing was saved: {first['problems'][:5]}")
@@ -525,12 +539,20 @@ def run(root, collect=False, *, urls=URLS, filer=FILER, topic=TOPIC):
                     store.item(topic, sid, cid, value, locator, existing_id=identity, additional_references=extra)
                     saved.add(identity)
                 # Rows saved by an earlier reading that this one no longer yields are kept and reported.
-                marks = ",".join("?" * len(copies))
-                first["row_items_not_in_this_reading"] = sorted(
-                    iid for iid, in store.db.execute(
-                        f"""SELECT id FROM items WHERE topic=? AND capture IN ({marks}) AND json_extract(payload,
+                marks = ",".join("?" * len(source_ids))
+                retained = []
+                previous_editions = Counter()
+                for iid, digest in store.db.execute(
+                    f"""SELECT id, json_extract(payload, '$.collection_metadata.extraction_context.sha256')
+                        FROM items WHERE topic=? AND source IN ({marks}) AND json_extract(payload,
                         '$.collection_metadata.extraction_context.type')='pdf_table_row'""",
-                        (topic, *(cid for _, _, cid, _ in copies))) if iid not in saved)
+                    (topic, *source_ids)):
+                    if iid not in saved:
+                        retained.append(iid)
+                        if digest != first["sha256"]:
+                            previous_editions[digest] += 1
+                first["row_items_not_in_this_reading"] = sorted(retained)
+                first["retained_rows_by_previous_pdf"] = dict(sorted(previous_editions.items()))
             first["collected_items"] = len(saved)
         return first
 
@@ -566,6 +588,9 @@ def report(result):
         lines += ["", "## Source copies", "", result["comparison"]["note"], ""]
         lines += [f"- [{source['url'].split('/')[2]}]({source['url']}) · capture `{source['capture_id']}`"
                   for source in result["sources"]]
+    if result.get("retained_rows_by_previous_pdf"):
+        lines += ["", "## Retained rows from previous PDF editions", ""]
+        lines += [f"- `{digest}` · {count} rows" for digest, count in result["retained_rows_by_previous_pdf"].items()]
     return "\n".join(lines)
 
 

@@ -310,3 +310,35 @@ def test_topics_do_not_share_row_identities(tmp_path):
 def test_missing_capture_is_reported(tmp_path):
     with pytest.raises(ValueError, match="No saved capture"):
         run(catalog(tmp_path))
+
+
+def test_attachment_reference_spelling(tmp_path):
+    pointer = {(2, None): [["1.", "See attached SCHEDULE 1."]]}
+    complete = catalog(tmp_path / "complete", (OFFICIAL, filing(pointer)))
+    assert run(complete, collect=True)["collected_items"] == 14
+    incomplete = catalog(tmp_path / "incomplete", (OFFICIAL, filing(pointer, with_schedule=False)))
+    with pytest.raises(ValueError, match="which was not read"):
+        run(incomplete, collect=True)
+    assert items(incomplete) == []
+    unknown = {(2, None): [["1.", "See attached addendum"]]}
+    unrecognized = catalog(tmp_path / "unknown", (OFFICIAL, filing(unknown)))
+    with pytest.raises(ValueError, match="unrecognized attachment reference"):
+        run(unrecognized, collect=True)
+    assert items(unrecognized) == []
+
+
+def test_inventory_includes_earlier_editions(tmp_path):
+    root = catalog(tmp_path, (OFFICIAL, filing()))
+    run(root, collect=True)
+    previous_items = items(root)
+    catalog(root, (OFFICIAL, filing(title="refreshed")))
+    assert run(root)["saved_items_before_this_run"]["table_rows"] == len(previous_items)
+    refreshed = run(root, collect=True)
+    assert refreshed["row_items_not_in_this_reading"] == sorted(item["id"] for item in previous_items)
+    digest = previous_items[0]["collection_metadata"]["extraction_context"]["sha256"]
+    assert refreshed["retained_rows_by_previous_pdf"] == {digest: 14}
+    assert f"`{digest}` · 14 rows" in oge278e.report(refreshed)
+    saved = items(root)
+    assert len(saved) == len(previous_items) + refreshed["collected_items"] == 28
+    assert all(item in saved for item in previous_items)
+    assert run(root, collect=True)["row_items_not_in_this_reading"] == refreshed["row_items_not_in_this_reading"]
