@@ -5,6 +5,7 @@ migrations add the typed ``research`` read model that is rebuilt from the same
 local catalog snapshot during each verified import. Applied migrations are
 immutable: a changed checksum or an unknown newer version stops the import.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -345,22 +346,23 @@ def checksum(sql):
 
 def migrate(connection, lock):
     """Apply pending migrations inside the caller's transaction; return applied versions."""
-    connection.execute('SELECT pg_advisory_xact_lock(%s,%s)', lock)
+    connection.execute("SELECT pg_advisory_xact_lock(%s,%s)", lock)
     connection.execute(MIGRATION_TABLE)
-    applied = dict(connection.execute('SELECT version, checksum FROM facts.schema_migrations').fetchall())
+    applied = dict(connection.execute("SELECT version, checksum FROM facts.schema_migrations").fetchall())
     known = {version for version, _, _ in MIGRATIONS}
     if set(applied) - known:
-        raise FactsError('Database has migrations newer than this code; update the collector first')
+        raise FactsError("Database has migrations newer than this code; update the collector first")
     newly = []
     for version, name, sql in MIGRATIONS:
         digest = checksum(sql)
         if version in applied:
             if applied[version] != digest:
-                raise FactsError(f'Applied migration {version} ({name}) differs from this code')
+                raise FactsError(f"Applied migration {version} ({name}) differs from this code")
             continue
         connection.execute(sql)
-        connection.execute('INSERT INTO facts.schema_migrations (version,name,checksum) VALUES (%s,%s,%s)',
-                           (version, name, digest))
+        connection.execute(
+            "INSERT INTO facts.schema_migrations (version,name,checksum) VALUES (%s,%s,%s)", (version, name, digest)
+        )
         newly.append(version)
     return newly
 
@@ -368,16 +370,26 @@ def migrate(connection, lock):
 def status(connection):
     """Read-only migration status; creates nothing."""
     exists = connection.execute("SELECT to_regclass('facts.schema_migrations') IS NOT NULL").fetchone()[0]
-    applied = dict(connection.execute('SELECT version, checksum FROM facts.schema_migrations').fetchall()) if exists else {}
+    applied = (
+        dict(connection.execute("SELECT version, checksum FROM facts.schema_migrations").fetchall()) if exists else {}
+    )
     known = {v for v, _, _ in MIGRATIONS}
-    rows = [{'version': v, 'name': n, 'applied': v in applied,
-             'checksum_matches': applied.get(v) == checksum(s) if v in applied else None}
-            for v, n, s in MIGRATIONS]
+    rows = [
+        {
+            "version": v,
+            "name": n,
+            "applied": v in applied,
+            "checksum_matches": applied.get(v) == checksum(s) if v in applied else None,
+        }
+        for v, n, s in MIGRATIONS
+    ]
     # Versions applied by newer code make this collector incompatible with the database.
-    rows += [{'version': v, 'name': None, 'applied': True, 'checksum_matches': None, 'unknown': True}
-             for v in sorted(set(applied) - known)]
+    rows += [
+        {"version": v, "name": None, "applied": True, "checksum_matches": None, "unknown": True}
+        for v in sorted(set(applied) - known)
+    ]
     return rows
 
 
 def compatible(rows):
-    return all(not r.get('unknown') and r['checksum_matches'] is not False for r in rows)
+    return all(not r.get("unknown") and r["checksum_matches"] is not False for r in rows)

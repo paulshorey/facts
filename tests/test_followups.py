@@ -3,7 +3,12 @@ import sqlite3
 
 from facts import core, discovery, followups
 
-TOPIC = {"slug": "topic", "title": "Federal spending by category", "request": "Federal spending estimates by leading economists", "date_to": "2026-10-16"}
+TOPIC = {
+    "slug": "topic",
+    "title": "Federal spending by category",
+    "request": "Federal spending estimates by leading economists",
+    "date_to": "2026-10-16",
+}
 
 
 def catalog(tmp_path, queries, searches=(), titles=()):
@@ -14,11 +19,17 @@ def catalog(tmp_path, queries, searches=(), titles=()):
         sid = store.source("topic", f"https://example.com/{source}")
         cid = store.capture(sid, "direct_http", source.encode(), "text " * 40)
         job = f"extract_{index}"
-        store.db.execute("INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version) VALUES (?,?,?,?,?,?)", (job, "topic", cid, index, "a", "v"))
+        store.db.execute(
+            "INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version) VALUES (?,?,?,?,?,?)",
+            (job, "topic", cid, index, "a", "v"),
+        )
         store.db.execute("INSERT OR IGNORE INTO followups VALUES (?,?,?)", ("topic", query, job))
     for query in searches:
         payload = {"family": "seed", "objective": "o", "search_queries": [query]}
-        store.db.execute("INSERT INTO searches(id,topic,family,payload) VALUES (?,?,?,?)", (core.ident("search", "topic", payload), "topic", "seed", core.dumps(payload)))
+        store.db.execute(
+            "INSERT INTO searches(id,topic,family,payload) VALUES (?,?,?,?)",
+            (core.ident("search", "topic", payload), "topic", "seed", core.dumps(payload)),
+        )
     for index, title in enumerate(titles):
         store.source("topic", f"https://example.org/cataloged/{index}", title)
     store.db.commit()
@@ -45,8 +56,12 @@ QUEUE = [
 
 
 def test_rank_clusters_duplicates_and_sets_aside_unsearchable_or_answered_queries(tmp_path):
-    store = catalog(tmp_path, QUEUE, searches=["Monthly Treasury Statement September 2026 Table 5 outlays by function"],
-                    titles=["Estimates of Federal Tax Expenditures for Fiscal Years 2025-2029 | Joint Committee on Taxation"])
+    store = catalog(
+        tmp_path,
+        QUEUE,
+        searches=["Monthly Treasury Statement September 2026 Table 5 outlays by function"],
+        titles=["Estimates of Federal Tax Expenditures for Fiscal Years 2025-2029 | Joint Committee on Taxation"],
+    )
     ranking = followups.rank(store.db, "topic")
     found = dispositions(ranking)
     assert [found[q] for q, _ in QUEUE[:3]] == ["needs_source_context"] * 3
@@ -60,7 +75,9 @@ def test_rank_clusters_duplicates_and_sets_aside_unsearchable_or_answered_querie
     # Three sources suggested the GAO report; a named dataset outranks an open question.
     assert [c["rank"] for c in candidates] == [1, 2, 3]
     assert "GAO-26-108694" in candidates[0]["query"] and candidates[0]["sources"] == 3 and candidates[0]["size"] == 3
-    assert candidates[1]["query"].startswith("CBO Long-Term") and candidates[2]["query"].startswith("What did the senator")
+    assert candidates[1]["query"].startswith("CBO Long-Term") and candidates[2]["query"].startswith(
+        "What did the senator"
+    )
     assert candidates[0]["score"] > candidates[1]["score"] > candidates[2]["score"]
     evidence = next(r["evidence"] for r in ranking["rows"] if r["disposition"] == "already_searched")
     assert evidence["family"] == "seed" and evidence["search_query"].startswith("Monthly Treasury")
@@ -68,15 +85,24 @@ def test_rank_clusters_duplicates_and_sets_aside_unsearchable_or_answered_querie
 
 
 def test_similar_queries_do_not_chain_unrelated_leads_into_one_cluster(tmp_path):
-    chain = ["alpha bravo charlie delta echo report", "bravo charlie delta echo foxtrot report", "charlie delta echo foxtrot golf report",
-             "delta echo foxtrot golf hotel report", "echo foxtrot golf hotel india report", "foxtrot golf hotel india juliet report"]
+    chain = [
+        "alpha bravo charlie delta echo report",
+        "bravo charlie delta echo foxtrot report",
+        "charlie delta echo foxtrot golf report",
+        "delta echo foxtrot golf hotel report",
+        "echo foxtrot golf hotel india report",
+        "foxtrot golf hotel india juliet report",
+    ]
     store = catalog(tmp_path, [(q, f"s{i}") for i, q in enumerate(chain)])
     clusters = followups.rank(store.db, "topic")["clusters"]
     assert max(c["size"] for c in clusters) <= 2 and len(clusters) >= 3
 
 
 def test_queries_differing_in_their_rare_word_are_separate_leads(tmp_path):
-    queries = [(f"{agency} budget justification FY 2027 appropriations request", f"s{i}") for i, agency in enumerate(("NIH", "CDC", "FDA", "NASA"))]
+    queries = [
+        (f"{agency} budget justification FY 2027 appropriations request", f"s{i}")
+        for i, agency in enumerate(("NIH", "CDC", "FDA", "NASA"))
+    ]
     queries.append(("Appropriations request in the NIH budget justification, FY 2027", "s9"))
     ranking = followups.rank(catalog(tmp_path, queries).db, "topic")
     assert sorted(c["size"] for c in ranking["clusters"]) == [1, 1, 1, 2]
@@ -86,8 +112,11 @@ def test_queries_differing_in_their_rare_word_are_separate_leads(tmp_path):
 def test_selection_spreads_a_batch_across_sources_and_subjects(tmp_path):
     subjects = ("NIH grants database", "Pentagon audit report", "Amtrak ridership dataset", "Medicare trustees report")
     queries = [(f"{subject} FY 2027", "long-document") for subject in subjects]
-    queries += [("GAO-26-108694 improper payments table 1 program names", "x"), ("GAO-26-108694 figure 2 percentages by agency", "y"),
-                ("What happened next?", "other")]
+    queries += [
+        ("GAO-26-108694 improper payments table 1 program names", "x"),
+        ("GAO-26-108694 figure 2 percentages by agency", "y"),
+        ("What happened next?", "other"),
+    ]
     ranking = followups.rank(catalog(tmp_path, queries).db, "topic")
     assert sum(c["disposition"] == "candidate" for c in ranking["clusters"]) == 7
     chosen = followups.select(ranking["clusters"], 4)
@@ -107,14 +136,23 @@ def test_promotion_takes_the_top_ranked_and_records_dispositions_without_deletin
     assert store.db.execute("SELECT count(*) FROM searches").fetchone()[0] == 0
     assert not store.db.execute("SELECT 1 FROM sqlite_master WHERE name='followup_rankings'").fetchone()
     chosen = discovery.expand_followups(store, "topic", 2)
-    promoted = [json.loads(r[0]) for r in store.db.execute("SELECT payload FROM searches WHERE family='followup' ORDER BY rowid")]
-    assert [p["search_queries"][0] for p in promoted] == [c["query"] for c in chosen] == [c["query"] for c in preview["next"]]
+    promoted = [
+        json.loads(r[0])
+        for r in store.db.execute("SELECT payload FROM searches WHERE family='followup' ORDER BY rowid")
+    ]
+    assert (
+        [p["search_queries"][0] for p in promoted]
+        == [c["query"] for c in chosen]
+        == [c["query"] for c in preview["next"]]
+    )
     assert promoted[0]["objective"].endswith("Evidence cutoff 2026-10-16.")
     assert store.db.execute("SELECT topic,query,origin FROM followups ORDER BY rowid").fetchall() == before
     stored = dict(store.db.execute("SELECT query,disposition FROM followup_rankings WHERE topic='topic'"))
     assert len(stored) == len(QUEUE) and stored[chosen[0]["query"]] == "already_searched"
     assert sum(d == "already_searched" for d in stored.values()) == 4  # two promoted leads and the GAO duplicates
-    row = store.db.execute("SELECT rank,evidence,version FROM followup_rankings WHERE disposition='candidate' ORDER BY rank").fetchone()
+    row = store.db.execute(
+        "SELECT rank,evidence,version FROM followup_rankings WHERE disposition='candidate' ORDER BY rank"
+    ).fetchone()
     assert row[0] == 1 and json.loads(row[1])["sources"] >= 1 and row[2] == followups.VERSION
     # The next batch moves on to the remaining candidates, then has nothing left.
     again = discovery.expand_followups(store, "topic", 5)
@@ -134,14 +172,17 @@ def test_preview_reads_a_catalog_without_identity_or_ranking_tables(tmp_path):
         CREATE TABLE extraction_jobs (id TEXT PRIMARY KEY, capture TEXT);
         CREATE TABLE followups (topic TEXT, query TEXT, origin TEXT);
         INSERT INTO followups VALUES ('topic','CBO publication 62044 dataset tables','packet.json');""")
-    db.commit(); db.close()
+    db.commit()
+    db.close()
     report = discovery.preview_followups(tmp_path, "topic", 5)
     assert report["rows_by_disposition"] == {"candidate": 1} and report["next"][0]["sources"] == 1
 
 
 def test_queries_without_distinguishing_words_are_never_promoted(tmp_path):
     # No saved search can match them by words, so as candidates they would be taken again on every run.
-    store = catalog(tmp_path, [("Find more details", "a"), ("", "b"), ("???", "c"), ("NIH grants database FY 2027", "d")])
+    store = catalog(
+        tmp_path, [("Find more details", "a"), ("", "b"), ("???", "c"), ("NIH grants database FY 2027", "d")]
+    )
     assert [c["query"] for c in discovery.expand_followups(store, "topic", 10)] == ["NIH grants database FY 2027"]
     assert discovery.expand_followups(store, "topic", 10) == []
     stored = dict(store.db.execute("SELECT query,disposition FROM followup_rankings"))
@@ -153,13 +194,22 @@ def test_a_query_in_another_script_keeps_its_words_and_is_promoted_once(tmp_path
     store = catalog(tmp_path, [("東京都 予算 2026", "a"), ("Presupuesto de México según Hacienda", "b")])
     assert len(discovery.expand_followups(store, "topic", 5)) == 2
     assert discovery.expand_followups(store, "topic", 5) == []
-    assert set(dict(store.db.execute("SELECT query,disposition FROM followup_rankings")).values()) == {"already_searched"}
+    assert set(dict(store.db.execute("SELECT query,disposition FROM followup_rankings")).values()) == {
+        "already_searched"
+    }
 
 
 def test_a_saved_search_is_found_whatever_else_has_been_searched(tmp_path):
     # The saved query's words are the follow-up's commonest ones; unrelated searches hold its rarest.
-    queue = [("rural hospital closure Mississippi Medicaid", "a")] + [(f"rural hospital closure county{i} audit", f"s{i}") for i in range(6)]
-    saved = ["rural hospital closure", "rural hospital closure statistics", "Mississippi river flooding damage", "Medicaid enrollment unwinding figures"]
+    queue = [("rural hospital closure Mississippi Medicaid", "a")] + [
+        (f"rural hospital closure county{i} audit", f"s{i}") for i in range(6)
+    ]
+    saved = [
+        "rural hospital closure",
+        "rural hospital closure statistics",
+        "Mississippi river flooding damage",
+        "Medicaid enrollment unwinding figures",
+    ]
     found = dispositions(followups.rank(catalog(tmp_path, queue, searches=saved).db, "topic"))
     assert found[queue[0][0]] == "already_searched"
 
@@ -173,6 +223,7 @@ def test_lookup_does_not_compare_queries_that_share_only_common_words():
         nonlocal compared
         compared += 1
         return weights.near_duplicate(a, b)
+
     for position, tokens in enumerate(sets):
         assert index.best(tokens, measure) == (0.0, None)
         index.add(position, tokens)

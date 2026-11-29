@@ -1355,15 +1355,19 @@ Replaying the same receipt is safe.
 
 ```bash
 .venv/bin/ruff check .
+.venv/bin/ruff format --check .   # `ruff format .` rewrites the files
 .venv/bin/python -m compileall -q src
 .venv/bin/pytest -q
 git diff --check
 ```
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the same checks on every pull
-request and on pushes to `main`. Ruff is an error baseline, not a style check:
-its rules and current ignores are in `pyproject.toml`, and nothing is
-auto-formatted.
+request and on pushes to `main`. `ruff format` owns layout (line length 120,
+Python files only; code blocks in Markdown are left as written). `ruff check`
+selects errors only, with no ignores; its rules are in `pyproject.toml`. The
+commit that first formatted the code is listed in `.git-blame-ignore-revs`. Run
+`git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so that
+`git blame` looks through it; GitHub's blame view reads the file by itself.
 
 Tests cover replay-safe item imports, source reference preservation, null/zero/
 false values, full chunk coverage, local-network URL rejection, partial exports,

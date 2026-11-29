@@ -1,4 +1,5 @@
 """Report how widely the local catalog draws on distinct sources across topics."""
+
 import argparse
 from contextlib import closing
 import json
@@ -14,9 +15,16 @@ def coverage(root=ROOT):
         # One originating source per item. Secondary citations must not inflate
         # either the denominator or the number of independently collected URLs.
         db.execute("BEGIN")
-        topics = {topic: {"topic": topic, "originating_source_urls": 0, "sourced_items": 0,
-                          "largest_source_item_share": None, "top_sources": []}
-                  for topic, in db.execute("SELECT id FROM topics")}
+        topics = {
+            topic: {
+                "topic": topic,
+                "originating_source_urls": 0,
+                "sourced_items": 0,
+                "largest_source_item_share": None,
+                "top_sources": [],
+            }
+            for (topic,) in db.execute("SELECT id FROM topics")
+        }
         for topic, url, count in db.execute("""
             SELECT i.topic, s.url, count(*) AS n
             FROM items i JOIN sources s ON s.id=i.source JOIN topics t ON t.id=i.topic

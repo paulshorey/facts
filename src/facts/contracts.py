@@ -1,4 +1,5 @@
 """Versioned, source-preserving contracts for the organized collection."""
+
 from __future__ import annotations
 
 from typing import Literal

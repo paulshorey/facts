@@ -1,0 +1,5 @@
+# Commits that only reformat code. `git blame` skips them after:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format the code with ruff format (line length 120)
+0f354db791fa6e6914f59403daff3137053eda7e

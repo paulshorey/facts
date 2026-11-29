@@ -4,6 +4,7 @@
 categories). It is never sent to a model and is not part of extraction job identity:
 ``core.extraction_context`` strips it. Topics without a block get the generic defaults.
 """
+
 from __future__ import annotations
 
 import json
@@ -13,12 +14,33 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Grammatical and reporting words that never distinguish one occurrence from another.
-GENERIC_STOPWORDS = frozenset("the a an and or of for to in on by with at from as is was were are be has have had that this it its his her their said says reported report according".split())
+GENERIC_STOPWORDS = frozenset(
+    "the a an and or of for to in on by with at from as is was were are be has have had that this it its his her their said says reported report according".split()
+)
 # Prefixes of verbs/nouns naming what happened; two titles naming different ones are
 # not the same occurrence.
-GENERIC_ACTIONS = ("announc", "approv", "reject", "deni", "propos", "publish", "releas", "award", "adopt",
-                   "increas", "decreas", "invest", "contract", "purchas", "acqui", "sold", "appoint",
-                   "lawsuit", "settlement", "payment")
+GENERIC_ACTIONS = (
+    "announc",
+    "approv",
+    "reject",
+    "deni",
+    "propos",
+    "publish",
+    "releas",
+    "award",
+    "adopt",
+    "increas",
+    "decreas",
+    "invest",
+    "contract",
+    "purchas",
+    "acqui",
+    "sold",
+    "appoint",
+    "lawsuit",
+    "settlement",
+    "payment",
+)
 # Domain suffixes whose linked pages are followed for any topic: public agencies,
 # universities and intergovernmental bodies.
 GENERIC_LINK_HOSTS = ("gov", "edu", "mil", "int")
@@ -65,8 +87,9 @@ class Category(_Strict):
 class Refetch(_Strict):
     """Which already captured sources a new edition (``facts.refresh``) fetches again.
     A source qualifies by any one of these."""
-    urls: list[str] = Field(default_factory=list)      # exact source URLs
-    hosts: list[str] = Field(default_factory=list)     # domain suffixes, as in ``discovery.link_hosts``
+
+    urls: list[str] = Field(default_factory=list)  # exact source URLs
+    hosts: list[str] = Field(default_factory=list)  # domain suffixes, as in ``discovery.link_hosts``
     families: list[str] = Field(default_factory=list)  # search families / import origins
     # Words in the URL or title; when given, the list replaces the generic one ([] turns it off).
     terms: list[str] | None = None
@@ -108,6 +131,7 @@ class RefetchRules:
         """Why a source is fetched again in a new edition, or None when it is left alone."""
         import re
         from urllib.parse import urlsplit
+
         if url in self.urls:
             return "listed_url"
         host = (urlsplit(url).hostname or "").lower().rstrip(".")
@@ -137,6 +161,7 @@ class TopicSettings:
     def follows(self, url):
         """Whether a linked URL is worth queueing as a source for this topic."""
         from urllib.parse import urlsplit
+
         parts = urlsplit(url)
         host = (parts.hostname or "").lower().rstrip(".")
         if any(host == suffix or host.endswith("." + suffix) for suffix in self.link_hosts):
@@ -154,22 +179,34 @@ def resolve(definition):
         raise ValueError("collection must be an object")
     config = Collection.model_validate(block)
     hosts = GENERIC_LINK_HOSTS if config.discovery.link_hosts is None else config.discovery.link_hosts
-    extensions = GENERIC_LINK_EXTENSIONS if config.discovery.link_extensions is None else config.discovery.link_extensions
+    extensions = (
+        GENERIC_LINK_EXTENSIONS if config.discovery.link_extensions is None else config.discovery.link_extensions
+    )
     actions = GENERIC_ACTIONS if config.grouping.actions is None else config.grouping.actions
     return TopicSettings(
-        slug=definition.get("slug", ""), date_to=definition.get("date_to"),
+        slug=definition.get("slug", ""),
+        date_to=definition.get("date_to"),
         link_hosts=tuple(h.lower().strip(".") for h in hosts if h.strip(".")),
         link_extensions=tuple(e.lower() for e in extensions),
-        grouping=GroupingRules(GENERIC_STOPWORDS | {w.casefold() for w in config.grouping.stopwords}, tuple(a.casefold() for a in actions)),
+        grouping=GroupingRules(
+            GENERIC_STOPWORDS | {w.casefold() for w in config.grouping.stopwords}, tuple(a.casefold() for a in actions)
+        ),
         taxonomy={c.id: list(c.terms) for c in config.categories},
-        refetch=RefetchRules(frozenset(_canonical(u) for u in config.refetch.urls),
-                             tuple(h.lower().strip(".") for h in config.refetch.hosts),
-                             frozenset(config.refetch.families),
-                             tuple(" ".join(t.casefold().split()) for t in (GENERIC_REFETCH_TERMS if config.refetch.terms is None else config.refetch.terms))))
+        refetch=RefetchRules(
+            frozenset(_canonical(u) for u in config.refetch.urls),
+            tuple(h.lower().strip(".") for h in config.refetch.hosts),
+            frozenset(config.refetch.families),
+            tuple(
+                " ".join(t.casefold().split())
+                for t in (GENERIC_REFETCH_TERMS if config.refetch.terms is None else config.refetch.terms)
+            ),
+        ),
+    )
 
 
 def _canonical(url):
     from .core import canonical_url
+
     return canonical_url(url)
 
 
@@ -211,6 +248,7 @@ def cached_settings(store, slug):
 
 class SettingsCache(dict):
     """``cache[slug]`` resolves a topic's settings once per run."""
+
     def __init__(self, store):
         super().__init__()
         self.store = store
