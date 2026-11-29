@@ -19,6 +19,7 @@ from .handoff import catalog_artifacts, journal, load_manifest, manifest_key, ob
 from .runtime import writer_lock
 
 SNAPSHOT = re.compile(r'[0-9a-f]{64}')
+POOLED = re.compile(r'objects/[0-9a-f]{2}/[^/]+')
 EXPORT = re.compile(r'exports/([^/]+)/organized-v1/(snapshot_[0-9a-f]+)/(.+)')
 
 
@@ -28,6 +29,11 @@ def _size(paths):
 
 def _tree(folder):
     return [path for path in folder.rglob('*') if path.is_file()]
+
+
+def _children(folder):
+    # iterdir raises where glob would hide an unreadable folder and so its receipts.
+    return sorted(folder.iterdir()) if folder.is_dir() else []
 
 
 def _reasons(root, bundle, snapshots, keep_last, pinned):
@@ -46,10 +52,11 @@ def _reasons(root, bundle, snapshots, keep_last, pinned):
     if latest.is_file():
         mark(json.loads(latest.read_text()).get('snapshot'), 'named by latest.json', 'latest.json')
     for kind in ['receipts', 'repairs']:
-        for folder in sorted((bundle / kind).glob('*')):
+        for folder in _children(bundle / kind):
             if folder.is_dir() and any(folder.iterdir()):
                 mark(folder.name, 'delivery receipt' if kind == 'receipts' else 'repair record', f'{kind}/{folder.name}')
-    for receipt in sorted((root / 'storage/deliveries/postgres').glob('*/*.json')):
+    for receipt in (path for target in _children(root / 'storage/deliveries/postgres') if target.is_dir()
+                    for path in _children(target) if path.suffix == '.json' and not path.name.startswith('.')):
         linked = json.loads(receipt.read_text()).get('artifact_manifest')
         if linked is not None:
             mark(linked, 'linked by a PostgreSQL import receipt', f'PostgreSQL receipt {receipt.name}')
@@ -79,7 +86,9 @@ def _handoff_plan(root, bundle, keep_last, pinned):
     pool = {key: store.path(key) for key in store.keys('objects')} if (bundle / 'objects').exists() else {}
     missing = sorted(kept_objects - set(pool))
     released = [path for key, path in pool.items() if key not in kept_objects and key in any_objects]
-    unreferenced = [path for key, path in pool.items() if key not in any_objects]
+    # Only files directly in a shard are swept; anything deeper is not this pool's to delete.
+    unreferenced = [path for key, path in pool.items() if key not in any_objects and POOLED.fullmatch(key)]
+    foreign = [path for key, path in pool.items() if not POOLED.fullmatch(key)]
     manifests = [store.path(manifest_key(s)) for s in sorted(snapshots) if s not in kept]
     # Export files a kept snapshot can restore, with the size it recorded for each.
     preserved = {}
@@ -95,6 +104,7 @@ def _handoff_plan(root, bundle, keep_last, pinned):
               'prunable_snapshots': len(snapshots) - len(kept),
               'pool': {'objects': len(pool), 'bytes': _size(pool.values())},
               'kept_objects_missing_from_pool': len(missing),
+              'unrecognized_pool_files_left_alone': len(foreign),
               'reclaimable': {
                   'manifests': {'count': len(manifests), 'bytes': _size(manifests)},
                   'objects_only_in_pruned_snapshots': {'count': len(released), 'bytes': _size(released)},
@@ -192,7 +202,7 @@ def prune(root=ROOT, bundle=None, *, keep_last=1, keep_exports=1, pinned=(), app
         # No locks and no writes: a concurrent backup or export can make this report stale.
         try: report, _, _ = _plan(root, bundle, keep_last, keep_exports, pinned)
         except ProjectError: raise
-        except (OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error) as error:
+        except Exception as error:
             # A project error keeps the CLI from saving a traceback file in report mode.
             raise FactsError(f'Retention state could not be read ({type(error).__name__}); nothing was deleted') from None
         return {'mode': 'dry-run', **report, 'note': 'Nothing was deleted. Re-run with --apply while collection, export and backup are idle.'}
@@ -201,7 +211,7 @@ def prune(root=ROOT, bundle=None, *, keep_last=1, keep_exports=1, pinned=(), app
         if handoff and handoff['missing']:
             raise FactsError(f'{len(handoff["missing"])} objects of kept snapshots are missing from the pool; '
                              'verify the kept snapshots before pruning')
-        targets = [*(handoff['delete'] if handoff else []), *exports['delete'], *exports['stale']]
+        targets = [*(handoff['delete'] if handoff else []), *exports['delete']]
         if any(path.is_symlink() or path.resolve() != path for path in targets):
             raise FactsError('A path to delete is or passes through a symlink; nothing was deleted')
         # The pool copy of every export file about to go must still hash to what the manifest recorded.
@@ -217,7 +227,6 @@ def prune(root=ROOT, bundle=None, *, keep_last=1, keep_exports=1, pinned=(), app
             finally: os.close(handle)
         for path in (handoff['delete'] if handoff else []):
             if path not in manifests: path.unlink()
-        for folder in exports['stale']: shutil.rmtree(folder)
         for folder in exports['delete']:
             # Rename first: a half-removed folder must not look like a complete export.
             doomed = folder.with_name('.prune-' + folder.name); folder.rename(doomed); shutil.rmtree(doomed)

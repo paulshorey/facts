@@ -567,9 +567,11 @@ project file; reading the WAL catalog can leave SQLite's own `-shm`/`-wal`
 sidecars, as other read-only commands do. `--apply` takes the collector and bundle
 writer locks, recomputes the plan under the same options (it does not replay an
 earlier report), refuses any symlinked path, deletes manifests before objects and
-saves the result under `storage/handoffs/prunes/`. It also removes `.prune-*`
-folders left in an export directory by an interrupted run. Run it only while
-collection, export and backup are idle. `storage/backups/` is reported but never deleted, and
+saves the result under `storage/handoffs/prunes/`. A `.prune-*` folder left in an
+export directory by an interrupted run is counted in the report and never deleted
+automatically; inspect and remove it by hand. Only files directly inside a pool
+shard (`objects/<2 hex>/`) are swept; anything nested deeper is counted and left.
+Run it only while collection, export and backup are idle. `storage/backups/` is reported but never deleted, and
 the S3 replica is neither examined nor changed. With an external
 `--bundle`, PostgreSQL receipts are read from `--root`; pin snapshots that another
 root's imports depend on.

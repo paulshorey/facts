@@ -51,7 +51,7 @@ def history(tmp_path):
 
 def test_dry_run_reports_bytes_and_changes_nothing(history):
     root, bundle, snapshots = history
-    (bundle/'objects'/'zz').mkdir(); (bundle/'objects'/'zz'/'interrupted').write_bytes(b'x' * 7)
+    (bundle/'objects'/'ff').mkdir(exist_ok=True); (bundle/'objects'/'ff'/'interrupted').write_bytes(b'x' * 7)
     locks = bundle/'storage/locks/collector.lock'; locks.unlink()
     before = tree(root)
     report = prune(root)
@@ -208,14 +208,30 @@ def test_misplaced_copy_does_not_stand_in_for_a_kept_object(history):
     assert (bundle/'objects'/'zz'/held.name).exists()
 
 
-def test_report_mode_failures_write_no_diagnostics_and_apply_clears_interrupted_folders(history, monkeypatch, capsys):
+def test_report_mode_failures_write_no_diagnostics_and_interrupted_folders_are_only_reported(history, monkeypatch, capsys):
     root, bundle, snapshots = history
     organized = root/'exports/topic/organized-v1'
     (organized/'.prune-snapshot_old').mkdir(); (organized/'.prune-snapshot_old'/'rows').write_text('half removed')
     assert prune(root)['organized_exports']['interrupted_prune_folders'] == 1
-    prune(root, apply=True)
-    assert sorted(p.name for p in organized.iterdir()) == ['latest.json', 'snapshot_bb']
+    assert prune(root, apply=True)['organized_exports']['interrupted_prune_folders'] == 1
+    assert sorted(p.name for p in organized.iterdir()) == ['.prune-snapshot_old', 'latest.json', 'snapshot_bb']
     (bundle/'latest.json').write_text('not json')
     monkeypatch.setattr('sys.argv', ['facts-handoff', 'prune', '--root', str(root)])
     with pytest.raises(SystemExit) as error: handoff.main()
     assert 'could not be read' in str(error.value.code) and not (root/'storage/diagnostics').exists()
+
+
+def test_nested_files_in_the_pool_and_unreadable_receipts_are_not_pruned(history):
+    root, bundle, snapshots = history
+    nested = bundle/'objects'/'nested'/'manifests'; nested.mkdir(parents=True); (nested/'other.json').write_text('{}')
+    report = prune(root)
+    assert report['handoff']['unrecognized_pool_files_left_alone'] == 1 and report['handoff']['reclaimable']['objects_in_no_manifest']['count'] == 0
+    prune(root, apply=True)
+    assert (nested/'other.json').exists()
+    # A receipts folder that cannot be listed must stop the run rather than read as empty.
+    (bundle/'receipts').chmod(0); manifests = sorted(p.name for p in (bundle/'manifests').iterdir())
+    try:
+        with pytest.raises(ProjectError, match='could not be read'): prune(root, keep_last=1)
+        with pytest.raises(PermissionError): prune(root, apply=True)
+    finally: (bundle/'receipts').chmod(0o700)
+    assert sorted(p.name for p in (bundle/'manifests').iterdir()) == manifests
