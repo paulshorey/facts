@@ -22,7 +22,13 @@ pythonpath = ["src"]
 dev = ["pytest", "ruff"]
 
 [tool.ruff]
+# Wide enough for the SQL and JSON literals the collector is full of.
+line-length = 120
 extend-exclude = ["_working", "research"]
+
+[tool.ruff.format]
+# Python only: code blocks in the Markdown documents are left as written.
+exclude = ["*.md"]
 
 [tool.ruff.lint]
 # Error baseline only: syntax errors, undefined names, unused imports and
