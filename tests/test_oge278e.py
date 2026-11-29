@@ -361,6 +361,10 @@ def test_schedule_starting_on_its_second_page_is_a_problem_whatever_precedes_it(
         doc.new_page(pno=11, width=792, height=612).insert_text((600, 20), "Page 3 of 3", fontsize=5)
         problems = oge278e.parse_filing(doc.tobytes())["problems"]
     assert "PDF page 13: printed page 2 does not start a sequence" in problems
+    # A cover numbered as the first page of the form's own sequence is that page.
+    with pymupdf.open(stream=filing()) as doc:
+        doc[0].insert_text((600, 20), "Page 1 of 11", fontsize=5)
+        assert oge278e.parse_filing(doc.tobytes())["problems"] == []
     problems = oge278e.parse_filing(filing(schedule_page="Page 0 of 1"))["problems"]
     assert any("printed page 0 does not start a sequence" in problem for problem in problems)
 

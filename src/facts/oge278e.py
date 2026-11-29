@@ -290,7 +290,7 @@ def parse_filing(pdf, filer=FILER):
     previous = {}
     schedule_references = []
     state = {}
-    untabulated_before = 0
+    unnamed_before = []
     for page in pages:
         key = (page["part"], page["schedule"])
         layout = LAYOUT.get(key)
@@ -305,14 +305,14 @@ def parse_filing(pdf, filer=FILER):
                 # A page that names a form part or schedule must yield its table.
                 problems.append(f"PDF page {page['pdf_page']}: no table was read for "
                                 f"{page['schedule'] or 'Part ' + str(page['part'])}")
-            # A page that names a part, schedule or exhibit, or prints a page number of its own,
-            # belongs to that and not to the sequence that follows.
-            own = (page["part"] is not None or page["schedule"] or page["attachment"]
-                   or page["printed_page"] is not None)
-            untabulated_before = 0 if own else untabulated_before + 1
+            # A page that names a part, schedule or exhibit belongs to that, not to what follows.
+            if page["part"] is not None or page["schedule"] or page["attachment"]:
+                unnamed_before = []
+            else:
+                unnamed_before.append((page["printed_page"], page["printed_total"]))
             continue
-        # How many unnamed, unnumbered pages come directly before this one.
-        leading, untabulated_before = untabulated_before, 0
+        # The printed numbering of the unnamed pages directly before this one.
+        leading, unnamed_before = unnamed_before, []
         number_ = page["pdf_page"]
         header = page["header"]
         while len(header) > len(layout.columns) and not header[-1]:
@@ -335,10 +335,14 @@ def parse_filing(pdf, filer=FILER):
         if page["printed_page"] is None:
             problems.append(f"PDF page {number_}: no printed page number")
         elif group["printed"] is None:
-            # A sequence opening on printed page N needs N-1 unnamed, unnumbered pages directly before
-            # it; pages of the form, a schedule or anything else cannot stand in for its missing pages.
-            # More than N-1 is unnumbered material in front, such as a mirror's cover page.
-            if page["printed_page"] < 1 or page["printed_page"] - 1 > leading:
+            # A sequence opening on printed page N needs N-1 unnamed pages directly before it, each
+            # unnumbered or numbered as that page of the same sequence; pages of the form, a schedule
+            # or another numbering cannot stand in for its missing pages. More unnamed pages than
+            # that is material in front, such as a mirror's cover page.
+            needed = page["printed_page"] - 1
+            own = leading[len(leading) - needed:] if 0 <= needed <= len(leading) else None
+            if own is None or any(printed is not None and (printed, total) != (index, page["printed_total"])
+                                  for index, (printed, total) in enumerate(own, 1)):
                 problems.append(f"PDF page {number_}: printed page {page['printed_page']} does not start a sequence")
         elif (page["printed_page"] != group["printed"] + 1 or number_ != group["pdf"] + 1
               or page["printed_total"] != group["total"]):
