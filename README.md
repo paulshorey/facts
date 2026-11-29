@@ -202,8 +202,9 @@ applies under the current topic context, `FACTS_MODEL` and prompt version:
 (`no_dispatchable_root`: the job belongs to another context, model or prompt;
 `equivalent_job_history`: an equivalent copy already covers, failed or exhausted
 the work) and `attempts_exhausted` (two attempts used). It is computed on each
-call, reads only, and so also covers jobs no run has examined yet. It is `null`
-for a catalog that predates the identity tables.
+call, reads only, and so also covers jobs no run has examined yet, including
+legacy jobs a run would adopt before selecting. It is `null` for a catalog that
+predates the identity tables.
 
 The SQLite catalog remains the local collection journal; the dedicated development
 PostgreSQL database receives explicit verified mirror imports. Supported mutating

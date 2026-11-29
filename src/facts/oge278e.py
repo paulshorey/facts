@@ -290,6 +290,7 @@ def parse_filing(pdf, filer=FILER):
     previous = {}
     schedule_references = []
     state = {}
+    untabulated_before = 0
     for page in pages:
         key = (page["part"], page["schedule"])
         layout = LAYOUT.get(key)
@@ -304,7 +305,10 @@ def parse_filing(pdf, filer=FILER):
                 # A page that names a form part or schedule must yield its table.
                 problems.append(f"PDF page {page['pdf_page']}: no table was read for "
                                 f"{page['schedule'] or 'Part ' + str(page['part'])}")
+            untabulated_before += 1
             continue
+        # How many pages without a form table come directly before this one.
+        leading, untabulated_before = untabulated_before, 0
         number_ = page["pdf_page"]
         header = page["header"]
         while len(header) > len(layout.columns) and not header[-1]:
@@ -327,9 +331,10 @@ def parse_filing(pdf, filer=FILER):
         if page["printed_page"] is None:
             problems.append(f"PDF page {number_}: no printed page number")
         elif group["printed"] is None:
-            # A sequence opening on printed page N needs N-1 pages before it. More than that is
-            # unnumbered material in front, such as a mirror's cover page, listed as untabulated.
-            if page["printed_page"] != 1 and page["printed_page"] > number_:
+            # A sequence opening on printed page N needs N-1 pages without a table directly before
+            # it; pages of the form or another schedule cannot stand in for its own missing pages.
+            # More than N-1 is unnumbered material in front, such as a mirror's cover page.
+            if page["printed_page"] < 1 or page["printed_page"] - 1 > leading:
                 problems.append(f"PDF page {number_}: printed page {page['printed_page']} does not start a sequence")
         elif (page["printed_page"] != group["printed"] + 1 or number_ != group["pdf"] + 1
               or page["printed_total"] != group["total"]):

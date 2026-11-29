@@ -1027,6 +1027,19 @@ def repair_truncated(store, topic='all'):
 def status(store):
     from .extraction import queue_counts
     report = {"generated_at": now(), "topics": {}}
+    # One read snapshot, so the counts agree with each other while a collector is writing.
+    snapshot = not store.db.in_transaction
+    if snapshot:
+        store.db.execute("BEGIN")
+    try:
+        _status_topics(store, report, queue_counts)
+    finally:
+        if snapshot:
+            store.db.rollback()
+    return report
+
+
+def _status_topics(store, report, queue_counts):
     for topic in store.db.execute("SELECT id FROM topics").fetchall():
         t = topic[0]
         report["topics"][t] = {
@@ -1040,7 +1053,6 @@ def status(store):
             "datasets": store.db.execute("SELECT count(*) FROM datasets WHERE topic=?", (t,)).fetchone()[0],
             "dataset_rows": sum(json.loads(r[0]).get('row_count',0) for r in store.db.execute('SELECT payload FROM datasets WHERE topic=?',(t,))),
             "followup_queries": store.db.execute("SELECT count(*) FROM followups WHERE topic=?", (t,)).fetchone()[0]}
-    return report
 
 
 @exclusive_writer

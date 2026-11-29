@@ -42,11 +42,14 @@ def split_plan(records, jobs):
     return plan
 
 
-def dispatch_plan(db, topic):
+def dispatch_plan(db, topic, preview=False):
     """Which jobs the current context, model and prompt can send. Reads only.
 
     Returns the context digest, the dispatchable job IDs, every job ID whose identity was
     examined, and split parents whose recorded children do not agree; None for an unknown topic.
+
+    A `normalize` run stores identities for legacy jobs before it selects. `preview` counts
+    those jobs as that run would after adopting them, without storing anything.
     """
     payload = db.execute("SELECT payload FROM topics WHERE id=?", (topic,)).fetchone()
     if payload is None:
@@ -61,6 +64,17 @@ def dispatch_plan(db, topic):
             WHERE i.topic=? AND i.context_digest=? AND i.prompt_version=? AND i.model=?
             ORDER BY j.rowid""", (topic, digest, core.PROMPT_VERSION, core.MODEL)):
         groups[capture, chunk, text].append(job)
+    if preview:
+        legacy = [row for row in core.known_extractions(db, topic, digest)[1]
+                  if row[5:7] == (core.PROMPT_VERSION, core.MODEL)]
+        if legacy:
+            for job, _, capture, chunk, text, *_ in legacy:
+                groups[capture, chunk, text].append(job)
+            # Stored identities are read in job order; keep it once the adopted ones join them.
+            order = {job: position for position, (job,) in enumerate(db.execute(
+                "SELECT id FROM extraction_jobs WHERE topic=? ORDER BY rowid", (topic,)))}
+            for group in groups.values():
+                group.sort(key=order.__getitem__)
 
     jobs = {row["id"]: row for row in db.execute("""
         SELECT id,state,attempts,text_artifact FROM extraction_jobs WHERE topic=?""", (topic,))}
@@ -108,10 +122,10 @@ def queue_counts(db, topic):
     """Split a topic's `queued` jobs by whether the next `normalize` run could send them.
 
     Reads only, and uses the selection `dispatch_rows` applies, so it also counts jobs that
-    no run has examined yet. None when the catalog predates the identity tables.
+    no run has examined yet, including legacy jobs the run would adopt first. None when the catalog predates the identity tables.
     """
     try:
-        plan = dispatch_plan(db, topic)
+        plan = dispatch_plan(db, topic, preview=True)
     except sqlite3.OperationalError as error:
         if "no such table" not in str(error):
             raise

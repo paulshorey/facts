@@ -35,7 +35,7 @@ DEFAULT = {
 
 def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, title="original",
            unruled_last_row=None, beside=None, untitled=None, schedule_part=2, with_schedule=True,
-           page_filer=None, numbered_from_one=False, captions=None, leading_pages=0):
+           page_filer=None, numbered_from_one=False, captions=None, leading_pages=0, schedule_page="Page 1 of 1"):
     """A cover page, one ruled page per form part, a second transactions page and an attached schedule."""
     tables = {**DEFAULT, **(changes or {})}
     order = [key for key in DEFAULT if key[1] is None]
@@ -65,7 +65,7 @@ def filing(changes=None, *, second_part_seven_page=True, page_numbers=None, titl
             put(20, 20, (page_filer or {}).get(position, oge278e.FILER))
             if key[1]:
                 put(300, 30, f"{key[1]} for Part {schedule_part}")
-                put(600, 20, "Page 1 of 1")
+                put(600, 20, schedule_page)
             else:
                 put(600, 20, f"Page {printed} of {total - numbered_from_one}")
             if key != untitled:
@@ -342,6 +342,17 @@ def test_form_starting_after_its_first_printed_pages_is_a_problem():
     numbers = {position: position + 2 for position in range(2, 13)}
     problems = oge278e.parse_filing(filing(page_numbers=numbers))["problems"]
     assert "PDF page 2: printed page 4 does not start a sequence" in problems
+    # Leading pages in front do not excuse them: three pages without a table are needed, two are there.
+    problems = oge278e.parse_filing(filing(page_numbers=numbers, leading_pages=1))["problems"]
+    assert "PDF page 3: printed page 4 does not start a sequence" in problems
+
+
+def test_schedule_starting_on_its_second_page_is_a_problem_whatever_precedes_it():
+    # The form's own pages come before the schedule and cannot stand in for its missing first page.
+    problems = oge278e.parse_filing(filing(schedule_page="Page 2 of 2"))["problems"]
+    assert "PDF page 12: printed page 2 does not start a sequence" in problems
+    problems = oge278e.parse_filing(filing(schedule_page="Page 0 of 1"))["problems"]
+    assert any("printed page 0 does not start a sequence" in problem for problem in problems)
 
 
 def test_each_copy_is_cited_by_its_own_printed_page(tmp_path):
