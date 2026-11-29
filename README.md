@@ -165,6 +165,10 @@ eligibility is derived from the saved captures and attempts. `capture --dry-run`
 reads the catalog and prints how many sources a run would select, by reason,
 without fetching or writing. `fallback` uses Parallel Extract for sources without a
 successful readable capture. An excerpt remains usable when full retrieval fails.
+`fallback` selects those sources in catalog order and does not skip one it has
+already sent: a source that came back without text, or whose request failed, is
+sent and paid for again on the next run, ahead of sources never tried. A rerun
+with a small `--limit` can therefore repeat the same requests.
 
 Public capture pins the validated IP for every redirect,
 retaining the original HTTP Host and TLS SNI and disabling environment proxy/netrc
