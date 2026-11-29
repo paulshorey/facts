@@ -677,7 +677,7 @@ EXTRACTION_MAX_TOKENS = 12000
 
 def extraction_body(chunk, topic, max_tokens=EXTRACTION_MAX_TOKENS):
     schema = Extraction.model_json_schema()
-    return {"model": MODEL, "messages": [{"role": "system", "content": EXTRACTION_PROMPT}, {"role": "user", "content": dumps({"topic": topic, "source_text": chunk})}], "temperature": 0, "max_tokens": max_tokens,
+    return {"model": MODEL, "messages": [{"role": "system", "content": EXTRACTION_PROMPT}, {"role": "user", "content": dumps({"topic": extraction_context(topic), "source_text": chunk})}], "temperature": 0, "max_tokens": max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {"name": "Extraction", "schema": schema}}, "reasoning_effort": 256}
 
 

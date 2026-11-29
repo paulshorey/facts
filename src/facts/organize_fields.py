@@ -174,7 +174,7 @@ def parse_date(expression, role="unknown", input_path=""):
 def categories(taxonomy, text):
     """Categories of a topic's taxonomy (``topic_config``: ordered {id: terms}) named in the text."""
     text = text.casefold()
-    found = [key for key, words in (taxonomy or {}).items() if words and any(re.search(r"(?<!\w)" + re.escape(w), text) for w in words)]
+    found = [key for key, words in (taxonomy or {}).items() if words and any(re.search(r"(?<!\w)" + re.escape(w.casefold()), text) for w in words)]
     return found or ["other"]
 
 

@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Grammatical and reporting words that never distinguish one occurrence from another.
 GENERIC_STOPWORDS = frozenset("the a an and or of for to in on by with at from as is was were are be has have had that this it its his her their said says reported report according".split())
@@ -27,6 +27,16 @@ GENERIC_LINK_EXTENSIONS = (".pdf", ".xlsx", ".csv", ".json")
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("*")
+    @classmethod
+    def _no_blank_entries(cls, value):
+        # A blank suffix, extension or term would match every URL or title.
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("must not be blank")
+        if isinstance(value, list) and any(isinstance(v, str) and not v.strip(".").strip() for v in value):
+            raise ValueError("entries must not be blank")
+        return value
 
 
 class Discovery(_Strict):
@@ -54,6 +64,13 @@ class Collection(_Strict):
     grouping: Grouping = Field(default_factory=Grouping)
     # Ordered: an observation's categories are listed in this order.
     categories: list[Category] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_category_ids(self):
+        ids = [c.id for c in self.categories]
+        if len(ids) != len(set(ids)):
+            raise ValueError("category ids must be unique")
+        return self
 
 
 @dataclass(frozen=True)
@@ -86,7 +103,10 @@ GENERIC_GROUPING = GroupingRules(GENERIC_STOPWORDS, GENERIC_ACTIONS)
 
 def resolve(definition):
     """Effective settings for one topic definition (a parsed topic file or stored payload)."""
-    config = Collection.model_validate(definition.get("collection") or {})
+    block = definition.get("collection")
+    if block is not None and not isinstance(block, dict):
+        raise ValueError("collection must be an object")
+    config = Collection.model_validate(block or {})
     hosts = GENERIC_LINK_HOSTS if config.discovery.link_hosts is None else config.discovery.link_hosts
     extensions = GENERIC_LINK_EXTENSIONS if config.discovery.link_extensions is None else config.discovery.link_extensions
     actions = GENERIC_ACTIONS if config.grouping.actions is None else config.grouping.actions
@@ -94,7 +114,7 @@ def resolve(definition):
         slug=definition.get("slug", ""), date_to=definition.get("date_to"),
         link_hosts=tuple(h.lower().strip(".") for h in hosts if h.strip(".")),
         link_extensions=tuple(e.lower() for e in extensions),
-        grouping=GroupingRules(GENERIC_STOPWORDS | {w.casefold() for w in config.grouping.stopwords}, tuple(actions)),
+        grouping=GroupingRules(GENERIC_STOPWORDS | {w.casefold() for w in config.grouping.stopwords}, tuple(a.casefold() for a in actions)),
         taxonomy={c.id: list(c.terms) for c in config.categories})
 
 

@@ -40,7 +40,8 @@ def test_every_topic_file_has_valid_settings():
         assert path.stem == value["slug"]
         resolved = topic_config.resolve(value)
         assert resolved.link_hosts and resolved.grouping.actions
-        assert list(resolved.taxonomy)[-1] == "other"
+        if resolved.taxonomy:
+            assert list(resolved.taxonomy)[-1] == "other"
 
 
 @pytest.mark.parametrize("slug", ORIGINAL_TOPICS)
@@ -65,7 +66,10 @@ def test_collection_settings_reach_neither_prompt_nor_identity(slug):
     assert digest == LEGACY_CONTEXT_DIGEST[slug]
     edited = {**topic, "collection": {"grouping": {"stopwords": ["other"]}}}
     assert core.context_identity(edited)[0] == digest
-    assert "collection" not in json.loads(core.extraction_body("text", core.extraction_context(edited))["messages"][1]["content"])["topic"]
+    # The request builder strips collector configuration itself, whatever the caller passes.
+    sent = json.loads(core.extraction_body("text", edited)["messages"][1]["content"])["topic"]
+    assert "collection" not in sent and "searches" not in sent
+    assert core.extraction_body("text", edited) == core.extraction_body("text", core.extraction_context(topic))
 
 
 def test_topics_without_settings_get_generic_defaults(tmp_path):
@@ -98,6 +102,25 @@ def test_malformed_settings_are_rejected_when_topics_load(tmp_path):
     with pytest.raises(ValueError):
         store.load_topics()
     assert store.db.execute("SELECT count(*) FROM topics").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("block", [
+    [], "gov",
+    {"discovery": {"link_extensions": [""]}},
+    {"discovery": {"link_hosts": ["."]}},
+    {"grouping": {"actions": [" "]}},
+    {"categories": [{"id": "a", "terms": ["x"]}, {"id": "a", "terms": ["y"]}]},
+    {"categories": [{"id": "a", "terms": [""]}]},
+])
+def test_settings_that_would_silently_misbehave_are_rejected(block):
+    with pytest.raises(ValueError):
+        topic_config.resolve({"slug": "t", "collection": block})
+
+
+def test_matching_ignores_case_in_configured_terms():
+    resolved = topic_config.resolve({"slug": "t", "collection": {"grouping": {"actions": ["Pardon"]}, "categories": [{"id": "duration", "terms": ["SAIDI"]}]}})
+    assert resolved.grouping.actions == ("pardon",)
+    assert resolved.taxonomy == {"duration": ["SAIDI"]} and categories(resolved.taxonomy, "State saidi") == ["duration"]
 
 
 def test_grouping_rules_come_from_the_topic():

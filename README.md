@@ -65,15 +65,19 @@ block that configures the collector's own stages for that topic:
 | `categories` | Ordered category taxonomy for organized observations and the semantic prompt. End it with an `other` entry that has no terms. | every observation is `other` |
 
 Defaults and validation are in `src/facts/topic_config.py`; an unknown key in
-`collection` fails `facts init` and every collector command. The checked-out topic
+`collection`, a blank entry or a repeated category `id` fails `facts init` and every
+collector command. The checked-out topic
 file is authoritative, so settings apply without first reloading topics into the
 catalog. A new topic works with no `collection` block and improves when given one.
 
 `collection` and `searches` are never sent to a model and are not part of extraction
 job identity, so editing them re-queues nothing. They do steer derived work for that
 topic: changing `grouping` changes which grouping decisions are requested, and
-changing `categories` changes every semantic job's input, so both make an
-`organize` run pay again for that topic. Editing `title`, `request`, `date_from` or
+changing `categories` changes the input of every semantic job submitted afterwards,
+so an `organize` run can pay again for that topic. A category edit is not applied
+retroactively: observations, table series and semantic results already organized
+keep the categories they were given until their input or the adapter version
+changes. Editing `title`, `request`, `date_from` or
 `languages` changes the extraction context and re-queues the topic's corpus.
 `tests/test_topic_config.py` pins the two original topics' effective settings and
 context digests for this reason.
