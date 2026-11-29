@@ -55,7 +55,8 @@ def _reasons(root, bundle, snapshots, keep_last, pinned):
     newest = sorted(snapshots, key=lambda s: (snapshots[s].get('created_at') or '', s), reverse=True)
     for snapshot in newest[:keep_last]: mark(snapshot, f'newest {keep_last}', 'the bundle')
     latest = bundle / 'latest.json'
-    if latest.is_file():
+    # Only an absent pointer is optional; an unreadable or dangling one stops the run.
+    if os.path.lexists(latest):
         mark(json.loads(latest.read_text()).get('snapshot'), 'named by latest.json', 'latest.json')
     for kind in ['receipts', 'repairs']:
         for folder in _children(bundle / kind):
