@@ -158,6 +158,12 @@ def test_window_start_survives_a_reload_of_the_edited_topic_file(store, monkeypa
     store.db.execute("UPDATE searches SET updated='2026-11-19T00:00:00+00:00' WHERE family='followup'")
     assert refresh.previous_cutoff(store.db, "topic", NEW, topic_config.definition(store, "topic")) == "2026-10-17"
     assert refresh.previous_cutoff(store.db, "topic", NEW) is None  # no defined search to go by
+    # A search that states no cutoff counts by its run day beside one that does.
+    monkeypatch.setattr(refresh, "CUTOFF_SENTENCE", refresh.re.compile(r"lane overview\. Evidence cutoff (\d{4}-\d{2}-\d{2})\."))
+    store.db.execute("UPDATE searches SET updated='2026-10-01T00:00:00+00:00' WHERE family='cases'")
+    assert refresh.previous_cutoff(store.db, "topic", NEW, topic_config.definition(store, "topic")) == "2026-10-01"
+    limited = refresh.windowed({**QUERIES[0], "advanced_settings": {"max_results": 5, "source_policy": {"include_domains": ["gao.gov"]}}}, OLD, NEW)
+    assert limited["advanced_settings"] == {"max_results": 5, "source_policy": {"include_domains": ["gao.gov"], "after_date": OLD}}
     store.db.rollback()
 
 

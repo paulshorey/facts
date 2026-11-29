@@ -48,8 +48,8 @@ def checked_date(value):
 
 def previous_cutoff(db, topic, date_to, definition=None):
     """The cutoff the new window starts from: the latest earlier edition, else the topic
-    definition last loaded into the catalog, else the earliest cutoff stated in the
-    searches of ``definition`` that ran, else the earliest day one of them succeeded.
+    definition last loaded into the catalog, else the earliest start among the searches
+    of ``definition`` that ran: the cutoff a search states, or the day it succeeded.
 
     Every collector command reloads every topic file, so the stored definition may already
     hold the new cutoff when the edition is opened; a search's saved request never changes."""
@@ -61,12 +61,13 @@ def previous_cutoff(db, topic, date_to, definition=None):
     if stored and stored < date_to:
         return stored
     defined = {core.ident("search", topic, query) for query in (definition or {}).get("searches", [])}
-    ran = [row for row in db.execute("SELECT id,payload,updated FROM searches WHERE topic=? AND state='succeeded'", (topic,)) if row[0] in defined]
-    stated = {day for _, payload, _ in ran for day in CUTOFF_SENTENCE.findall(json.loads(payload).get("objective") or "") if day < date_to}
-    if stated:
-        return min(stated)  # the searches an edition runs again, never a follow-up promoted later
-    days = {updated[:10] for _, _, updated in ran if updated and updated[:10] < date_to}
-    return min(days) if days else None
+    starts = set()  # of the searches an edition runs again, never a follow-up promoted later
+    for sid, payload, updated in db.execute("SELECT id,payload,updated FROM searches WHERE topic=? AND state='succeeded'", (topic,)):
+        if sid in defined:
+            stated = CUTOFF_SENTENCE.findall(json.loads(payload).get("objective") or "")
+            starts.add(max(stated) if stated else (updated or "")[:10])
+    starts = {day for day in starts if day and day < date_to}
+    return min(starts) if starts else None
 
 
 def windowed(query, since, until):
@@ -80,8 +81,9 @@ def windowed(query, since, until):
     objective = CUTOFF_SENTENCE.sub("", query["objective"]).strip()
     window = f"on or after {since} and on or before {until}" if since else f"on or before {until}"
     payload = {**query, "objective": f"{objective} Return only material published or updated {window}. Evidence cutoff {until}."}
-    if since:
-        payload["advanced_settings"] = {"source_policy": {"after_date": since}}
+    if since:  # beside any settings the search defines, such as a domain list
+        settings = query.get("advanced_settings") or {}
+        payload["advanced_settings"] = {**settings, "source_policy": {**(settings.get("source_policy") or {}), "after_date": since}}
     return payload
 
 

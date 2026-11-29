@@ -249,15 +249,15 @@ refuses unless the file's `date_to` already equals `--date-to`, a new cutoff mus
 be later than the last edition's and cannot be in the future (tomorrow's UTC date
 is the latest accepted). The start of the window is the previous edition's cutoff,
 else the `date_to` last loaded into the catalog when that is earlier, else the
-earliest cutoff stated in the "Evidence cutoff" sentence of the file's searches
-that ran, else the earliest day one of those searches succeeded. Every collector
-command reloads every topic file, so the stored `date_to` may already be the new
-one by the time the edition is opened; check `previous_date_to` in the preview and
-in the `--open` report. Opening the open edition again keeps its window and queues
-a run only for a search that has had its first run since; an earlier edition
-cannot be reopened. Do not edit the "Evidence cutoff" sentence in a search's
-`objective` to move the window: an edited search is a different search and would
-run from scratch under `facts search`.
+earliest start among the file's searches that ran: the cutoff in a search's
+"Evidence cutoff" sentence, or the day it succeeded when it states none. Every
+collector command reloads every topic file, so the stored `date_to` may already be
+the new one by the time the edition is opened; check `previous_date_to` in the
+preview and in the `--open` report. Opening the open edition again keeps its
+window and queues a run only for a search that has had its first run since; an
+earlier edition cannot be reopened. Do not edit the "Evidence cutoff" sentence in
+a search's `objective` to move the window: an edited search is a different search
+and would run from scratch under `facts search`.
 
 **Searches.** Each search in the topic file that has already run gets one row in
 `search_runs` per edition, holding the request actually sent; its `searches` row
