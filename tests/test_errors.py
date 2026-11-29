@@ -1,0 +1,74 @@
+import stat
+
+import pytest
+
+from facts import handoff, postgres_sync
+from facts.artifact_store import S3Store
+from facts.core import Store
+from facts.errors import FactsError, ProjectError, failure_message
+
+SECRET = 'postgresql://collector:hunter2@db.invalid/facts'
+
+
+@pytest.fixture
+def saved(tmp_path):
+    root = tmp_path/'source'; store = Store(root)
+    store.db.execute("INSERT INTO topics VALUES ('topic','{}')"); store.db.commit(); store.db.close()
+    bundle = tmp_path/'bundle'; snapshot = handoff.backup(root, bundle)['snapshot']
+    return root, bundle, snapshot
+
+
+def test_handoff_cli_shows_project_messages(saved, tmp_path, monkeypatch):
+    root, bundle, snapshot = saved
+    monkeypatch.setattr('sys.argv', ['facts-handoff', 'restore', '--root', str(root), '--bundle', str(bundle),
+                                     '--snapshot', snapshot, '--destination', str(tmp_path)])
+    with pytest.raises(SystemExit, match='Handoff failed: Restore requires a new destination directory'):
+        handoff.main()
+    assert not (root/'storage/diagnostics').exists()
+
+
+def test_handoff_cli_redacts_foreign_errors_into_an_owner_only_traceback(saved, monkeypatch):
+    root, bundle, snapshot = saved
+    def driver_failure(*args): raise RuntimeError('could not connect: ' + SECRET)
+    monkeypatch.setattr(handoff, 'verify', driver_failure)
+    monkeypatch.setattr('sys.argv', ['facts-handoff', 'verify', '--root', str(root), '--bundle', str(bundle), '--snapshot', snapshot])
+    with pytest.raises(SystemExit) as failure: handoff.main()
+    message = str(failure.value)
+    assert 'RuntimeError' in message and 'hunter2' not in message and 'db.invalid' not in message
+    [saved_trace] = (root/'storage/diagnostics').iterdir()
+    assert str(saved_trace) in message and SECRET in saved_trace.read_text()
+    assert stat.S_IMODE(saved_trace.stat().st_mode) == 0o600
+    assert stat.S_IMODE(saved_trace.parent.stat().st_mode) == 0o700
+    # Private diagnostics never enter a portable snapshot.
+    manifest = handoff.load_manifest(bundle, handoff.backup(root, bundle)['snapshot'])
+    assert not [f for f in manifest['files'] if 'diagnostics' in f['path']]
+
+
+def test_missing_root_gets_no_diagnostics_directory(tmp_path):
+    message = failure_message('Handoff', OSError(SECRET), tmp_path/'absent', 'handoff-verify')
+    assert 'OSError' in message and 'hunter2' not in message and not (tmp_path/'absent').exists()
+
+
+def test_postgres_sync_cli_shows_project_messages_and_redacts_driver_errors(saved, tmp_path, monkeypatch):
+    _, bundle, snapshot = saved; root = tmp_path/'restored'; handoff.restore(bundle, snapshot, root)
+    receipt = tmp_path/'receipt.json'; handoff.journal(receipt, {'snapshot': 'other'})
+    for key, value in {'FACTS_S3_ENDPOINT': 'https://fixture.invalid', 'FACTS_S3_BUCKET': 'evidence',
+                       'FACTS_S3_ACCESS_KEY_ID': 'fixture', 'FACTS_S3_SECRET_ACCESS_KEY': 'fixture'}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr('sys.argv', ['postgres_sync', '--apply', '--root', str(root), '--snapshot', snapshot,
+                                     '--bundle', str(bundle), '--artifact-receipt', str(receipt)])
+    with pytest.raises(SystemExit, match='PostgreSQL sync failed: Artifact delivery receipt does not match'):
+        postgres_sync.main()
+    def driver_failure(*args): raise OSError(SECRET)
+    monkeypatch.setattr(S3Store, '__init__', driver_failure)
+    with pytest.raises(SystemExit) as failure: postgres_sync.main()
+    message = str(failure.value)
+    assert 'OSError' in message and 'hunter2' not in message
+    [saved_trace] = (root/'storage/diagnostics').iterdir()
+    assert SECRET in saved_trace.read_text() and stat.S_IMODE(saved_trace.stat().st_mode) == 0o600
+
+
+def test_project_errors_keep_their_builtin_bases():
+    with pytest.raises(ValueError): raise FactsError('x')
+    assert issubclass(FactsError, ProjectError)
+    assert not isinstance(ValueError('driver text'), ProjectError)

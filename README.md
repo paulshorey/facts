@@ -460,7 +460,13 @@ facts_snapshot='<snapshot-sha256>'
 
 Delivery/retrieval use one to thirty-two bounded threads (default eight). Existing objects are read and
 verified, never blindly overwritten. New S3 objects use `If-None-Match: *`, then
-are downloaded and hashed. The manifest is delivered last, and the local receipt
+are downloaded and hashed. Files up to 256 MiB use one conditional `PutObject`.
+Larger files, such as the multi-gigabyte catalog, use a multipart upload in
+sequential 64 MiB parts, each sent with its MD5; the part size grows only when a
+file would need more than 10,000 parts. The condition is then sent on
+`CompleteMultipartUpload`, so it is evaluated when the object is assembled, not
+when the upload starts. A refused or failed upload aborts its parts, and the
+read-back hash applies to both paths. The manifest is delivered last, and the local receipt
 appears under `storage/handoffs/receipts/<snapshot>/<destination-hash>.json` only
 after all objects and the remote manifest verify. Interrupted work can resume with
 the same snapshot; incomplete retrieval has no completed `latest.json`. Restore
@@ -477,6 +483,20 @@ freshness or read-after-write consistency. The same credential can overwrite or
 delete content; bucket backups, object lock and versioning are not provided.
 This is a verified replica, not an immutable store; keep the local bundle. See
 [Railway's clarification](https://station.railway.com/questions/railway-buckets-consistency-and-create-d83ae29c).
+Railway Buckets run on Tigris. Tigris documents `If-None-Match` for `PutObject`
+but not for multipart completion, and neither provider documents a single-request
+size limit. A November 28, 2026 test under a scratch prefix observed the bucket
+refuse a conditional multipart completion over an existing key with 412 and keep
+the original bytes, and reject a part whose MD5 did not match. That is observed
+behavior, not a provider guarantee. An interrupted process can leave unfinished
+parts that the bucket has no lifecycle rule to expire; list and abort them with
+`list_multipart_uploads` if a large delivery was killed.
+
+Both commands print the messages this project wrote, such as a changed source file
+or a mismatched receipt. Errors from drivers (PostgreSQL, S3, the filesystem) can
+carry connection details, so only their class is printed and the full traceback is
+saved to an owner-only file under `storage/diagnostics/`, which is ignored by Git
+and excluded from snapshots. Treat those files as private and delete them when done.
 
 Discover snapshot IDs if `latest.json` is lost:
 
