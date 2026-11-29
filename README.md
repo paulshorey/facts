@@ -65,18 +65,18 @@ pending work; do not delete storage to restart a campaign.
 first, then earlier transient failures (HTTP 408/425/429/5xx, timeouts and
 connection errors). It sends one request at a time per host, at least a second
 apart, and honors `Retry-After`. A source with a transient outcome gets up to
-three requests within a run (waits capped at 30 seconds) and stays eligible for
-later runs until it has five recorded `capture` attempts. An attempt is one run,
-so that is at most fifteen requests. When a host keeps answering 429, or asks
-for a wait longer than 30 seconds, its remaining sources are left for a later
-run without being charged an attempt; a requested wait is remembered across
-runs, for at most a day. When a host keeps timing out, its remaining sources
-get one request each. Other 4xx responses, oversized bodies and rejected
-destinations are final. The last response of each run is saved, including HTTP
-errors, and saved captures are never deleted; eligibility is derived from the
-saved captures and attempts. `capture --dry-run` reads the catalog and prints
-how many sources a run would select, by reason, without fetching or writing; it
-does not show hosts that are still cooling down. `fallback` uses Parallel Extract for sources without a
+three retrieval tries within a run (waits capped at 30 seconds) and stays
+eligible for later runs until it has five recorded `capture` attempts; an
+attempt is one run. When a host keeps answering 429, or asks for a wait longer
+than 30 seconds, its remaining sources are left for a later run without being
+charged an attempt. A requested wait is remembered across runs, for at most a
+day, and that host's sources are skipped until it passes. When a host keeps
+timing out, its remaining sources get one try each. Other 4xx responses,
+oversized bodies and rejected destinations are final. The last response of each
+run is saved, including HTTP errors, and saved captures are never deleted;
+eligibility is derived from the saved captures and attempts. `capture --dry-run`
+reads the catalog and prints how many sources a run would select, by reason,
+without fetching or writing. `fallback` uses Parallel Extract for sources without a
 successful readable capture. An excerpt remains usable when full retrieval fails.
 `normalize` requires one explicit topic, positive `--limit`, and explicit
 `--max-cost-usd`. Configure current model rates in `FACTS_EXTRACT_INPUT_RATE` and

@@ -166,6 +166,8 @@ def test_long_retry_after_leaves_the_source_for_a_later_run(tmp_path, monkeypatc
     clock = Clock()
     capture_sources(store, pacer=clock.pacer(delay=0))
     assert calls == [url] and clock.sleeps == []
+    assert reasons(store)["skipped"] == {"host_cooling_down": 1}  # Until the hour passes; then it is a retry.
+    store.db.execute("UPDATE attempts SET metadata=json_set(metadata,'$.cooldown_until','2000-01-01T00:00:00+00:00')")
     assert reasons(store)["reasons"] == {"retry_server_error": 1}
 
 
@@ -300,7 +302,8 @@ def test_long_cooldown_defers_the_host_in_this_run_and_the_next(tmp_path, monkey
     assert [(data["status"], data.get("cooldown_host")) for _, data in attempts(store)] == [(503, "busy.example"), (200, None)]
     capture_sources(store, workers=1, pacer=clock.pacer(delay=0))  # A fresh run still honors the saved cooldown.
     assert calls == [first, other] and len(attempts(store)) == 2
-    assert reasons(store)["reasons"] == {"new": 1, "retry_server_error": 1}
+    # Cooling sources take no place within the limit, so a small batch still reaches other hosts.
+    assert reasons(store) == {"selected": 0, "reasons": {}, "beyond_limit": 0, "skipped": {"host_cooling_down": 2, "captured": 1}}
     store.db.execute("UPDATE attempts SET metadata=json_set(metadata,'$.cooldown_until','2000-01-01T00:00:00+00:00') WHERE json_extract(metadata,'$.cooldown_until') IS NOT NULL")
     capture_sources(store, workers=1, pacer=clock.pacer(delay=0))
     assert calls == [first, other, second, first] and reasons(store)["skipped"] == {"captured": 3}
@@ -338,3 +341,20 @@ def test_failure_after_a_redirect_is_attributed_to_the_hop_that_failed(monkeypat
     with pytest.raises(core.CaptureFailure):
         core.capture_one("https://start.example/a", pacer)
     assert pacer.failing == {"slow.example"}
+
+
+def test_retry_turned_away_by_a_host_cooldown_keeps_the_response_it_already_has(tmp_path, monkeypatch):
+    first, second = "https://busy.example/a", "https://busy.example/b"
+    store, ids = catalog(tmp_path, first, second)
+    calls = script(monkeypatch, {first: [429], second: [429]})
+    clock = Clock(); pacer = clock.pacer(delay=0)
+    real = core.retrieve
+    def cooling_after_first(url, pace=None):
+        result = real(url, pace=pace)
+        pacer.defer("busy.example", 3600)  # As if another source's response had just asked for an hour.
+        return result
+    monkeypatch.setattr(core, "retrieve", cooling_after_first)
+    capture_sources(store, workers=1, pacer=pacer)
+    assert calls == [first]  # The retry and the second source are turned away without a request.
+    assert [(data["status"], data["tries"]) for _, data in attempts(store)] == [(429, 1)]
+    assert [r["source"] for r in store.db.execute("SELECT source FROM captures")] == [ids[0]]

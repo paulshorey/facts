@@ -379,11 +379,15 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
         return pacer(host)
     if hops[0] in pacer.limited:
         raise HostLimited(hops[0])
+    last = None
     for used in range(1, tries + 1):
         try:
             last = retrieve(url, pace=pace)
         except HostLimited:
-            raise
+            if last is None:
+                raise
+            used -= 1  # Turned away on a retry: keep the outcome this run already has.
+            break
         except (httpx.TransportError, OSError) as error:
             last, where, wait = error, hops[-1], None
         except Exception as error:
@@ -418,6 +422,11 @@ def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
         statuses.setdefault(source, []).append(status)
     for target, metadata in db.execute("SELECT target,metadata FROM attempts WHERE stage='capture' ORDER BY started,rowid"):
         history.setdefault(target, []).append(json.loads(metadata))
+    cooling, current = {}, now()  # Hosts an earlier run was asked to leave alone, and until when.
+    for entries in history.values():
+        for entry in entries:
+            if entry.get("cooldown_until", "") > current:
+                cooling[entry["cooldown_host"]] = max(entry["cooldown_until"], cooling.get(entry["cooldown_host"], ""))
     fresh, retries, skipped = [], [], {}
     for row in rows:
         seen, tried = statuses.get(row["id"], []), history.get(row["id"], [])
@@ -426,6 +435,8 @@ def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
         seen = seen + [entry["status"] for entry in tried if "status" in entry]
         if any(not transient_status(status) for status in seen):
             reason = "captured" if any(status is None or status < 400 for status in seen) else "refused"
+        elif urlsplit(row["url"]).hostname in cooling:
+            reason = "host_cooling_down"  # Not charged, and does not take a place within the limit.
         elif last is None:
             fresh.append((row, "new")); continue
         elif "error" in last and not last.get("retryable", not last["error"].startswith("ValueError:")):
@@ -437,7 +448,7 @@ def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
             retries.append((len(tried), row, reason)); continue
         skipped[reason] = skipped.get(reason, 0) + 1
     retries.sort(key=lambda entry: entry[0])  # stable: fewest earlier attempts first, then catalog order
-    return {"selected": fresh + [(row, reason) for _, row, reason in retries], "skipped": skipped}
+    return {"selected": fresh + [(row, reason) for _, row, reason in retries], "skipped": skipped, "cooling": cooling}
 
 
 def plan_summary(plan, limit):
@@ -464,9 +475,7 @@ def capture_sources(store, topic="all", limit=200, workers=6, *, pacer=None, tri
     plan = capture_plan(store.db, topic, max_attempts)
     rows = [row for row, _ in plan["selected"][:len(plan["selected"]) if limit < 0 else limit]]
     print(f"capture plan {dumps(plan_summary(plan, limit))}", flush=True)
-    # Cooldowns recorded by earlier runs still hold: those hosts' sources are deferred, not requested.
-    for host, until in store.db.execute("SELECT json_extract(metadata,'$.cooldown_host'),json_extract(metadata,'$.cooldown_until') FROM attempts"
-                                        " WHERE stage='capture' AND json_extract(metadata,'$.cooldown_until')>?", (now(),)):
+    for host, until in plan["cooling"].items():  # Also holds for a selected source that redirects to such a host.
         pacer.defer(host, (datetime.fromisoformat(until) - datetime.now(timezone.utc)).total_seconds())
     with futures.ThreadPoolExecutor(max_workers=workers) as pool:
         pending = {pool.submit(capture_one, row["url"], pacer, tries): row for row in rows}
