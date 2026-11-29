@@ -244,17 +244,18 @@ file also changes the request context, which re-queues every chunk. `uncovered_n
 chunks that have no job today for any reason (captures saved since the last queue
 run); it is not caused by the refresh.
 
-**Cutoff.** The topic file stays the one place a cutoff is chosen. `--open` refuses
-unless the file's `date_to` already equals `--date-to`, a new cutoff must be later
-than the last edition's and cannot be in the future (tomorrow's UTC date is the
-latest accepted). The start of the window is the previous edition's cutoff, else
-the `date_to` last loaded into the catalog when that is earlier, else the earliest
-cutoff stated in the "Evidence cutoff" sentence of the file's searches that ran,
-else the day the topic's searches last succeeded. Every collector command reloads every topic
-file, so the stored `date_to` may already be the new one by the time the edition
-is opened; check `previous_date_to` in the preview and in the `--open` report.
-Opening the open edition again keeps its window and queues a run only for a
-search that has had its first run since; an earlier edition cannot be reopened. Do not edit the "Evidence cutoff" sentence in a search's
+**Cutoff.** The topic file stays the one place a cutoff is chosen. `--open`
+refuses unless the file's `date_to` already equals `--date-to`, a new cutoff must
+be later than the last edition's and cannot be in the future (tomorrow's UTC date
+is the latest accepted). The start of the window is the previous edition's cutoff,
+else the `date_to` last loaded into the catalog when that is earlier, else the
+earliest cutoff stated in the "Evidence cutoff" sentence of the file's searches
+that ran, else the earliest day one of those searches succeeded. Every collector
+command reloads every topic file, so the stored `date_to` may already be the new
+one by the time the edition is opened; check `previous_date_to` in the preview and
+in the `--open` report. Opening the open edition again keeps its window and queues
+a run only for a search that has had its first run since; an earlier edition
+cannot be reopened. Do not edit the "Evidence cutoff" sentence in a search's
 `objective` to move the window: an edited search is a different search and would
 run from scratch under `facts search`.
 

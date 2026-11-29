@@ -155,7 +155,9 @@ def test_window_start_survives_a_reload_of_the_edited_topic_file(store, monkeypa
     store.db.execute("UPDATE searches SET updated='2026-10-17T02:00:00+00:00'")
     assert refresh.previous_cutoff(store.db, "topic", "2026-11-25") == NEW  # the edition
     store.db.execute("DELETE FROM search_runs"); store.db.execute("DELETE FROM editions")
-    assert refresh.previous_cutoff(store.db, "topic", NEW) == "2026-10-17"
+    store.db.execute("UPDATE searches SET updated='2026-11-19T00:00:00+00:00' WHERE family='followup'")
+    assert refresh.previous_cutoff(store.db, "topic", NEW, topic_config.definition(store, "topic")) == "2026-10-17"
+    assert refresh.previous_cutoff(store.db, "topic", NEW) is None  # no defined search to go by
     store.db.rollback()
 
 
