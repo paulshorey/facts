@@ -322,6 +322,15 @@ CAPTURE_MAX_WAIT = 30.0   # longest in-run wait; a host that asks for longer is 
 CAPTURE_MAX_COOLDOWN = 86400.0  # longest Retry-After honored, so one response cannot shelve a host indefinitely
 
 
+def host_key(url):
+    """The host as `retrieve` names it to the pacer (lower case, internationalized names decoded),
+    so pacing, cooldowns saved for later runs and planning agree on one spelling."""
+    try:
+        return httpx.URL(url).host
+    except Exception:
+        return urlsplit(url).hostname
+
+
 def transient_status(status):
     """HTTP statuses worth another direct request; 401/403/404 are answers and go to `fallback`."""
     return status in (408, 425, 429) or (status is not None and status >= 500)
@@ -373,7 +382,7 @@ class CaptureFailure(Exception):
 
 def capture_one(url, pacer, tries=CAPTURE_TRIES):
     """Retrieve with bounded in-run retries of transient outcomes. Returns retrieve()'s tuple plus tries used."""
-    hops = [urlsplit(url).hostname]
+    hops = [host_key(url)]
     def pace(host):
         hops.append(host)  # A failure belongs to the hop that was being requested, not the starting host.
         return pacer(host)
@@ -388,14 +397,14 @@ def capture_one(url, pacer, tries=CAPTURE_TRIES):
                 raise
             used -= 1  # Turned away on a retry: keep the outcome this run already has.
             break
-        except (httpx.TransportError, OSError) as error:
+        except (httpx.TransportError, httpx.DecodingError, OSError) as error:  # Decoding: an error page can be malformed.
             last, where, wait = error, hops[-1], None
         except Exception as error:
             raise CaptureFailure(error, used, False) from error
         else:
             if not transient_status(last[3]):
                 return (*last, used)
-            where = urlsplit(last[2]["url"]).hostname
+            where = host_key(last[2]["url"])
             wait = retry_after(last[2].get("retry_after"), None)
         # Once a host has exhausted one source's tries, its other sources get a single request each.
         stop = used == tries or where in pacer.limited or where in pacer.failing or (wait is not None and wait > CAPTURE_MAX_WAIT)
@@ -435,7 +444,7 @@ def capture_plan(db, topic="all", max_attempts=CAPTURE_MAX_ATTEMPTS):
         seen = seen + [entry["status"] for entry in tried if "status" in entry]
         if any(not transient_status(status) for status in seen):
             reason = "captured" if any(status is None or status < 400 for status in seen) else "refused"
-        elif urlsplit(row["url"]).hostname in cooling:
+        elif cooling and host_key(row["url"]) in cooling:
             reason = "host_cooling_down"  # Not charged, and does not take a place within the limit.
         elif last is None:
             fresh.append((row, "new")); continue
@@ -466,7 +475,7 @@ def host_cooldown(metadata, status):
     if not wait or wait <= 0:
         return {}
     until = datetime.now(timezone.utc).timestamp() + min(wait, CAPTURE_MAX_COOLDOWN)
-    return {"cooldown_host": urlsplit(metadata["url"]).hostname, "cooldown_until": datetime.fromtimestamp(until, timezone.utc).isoformat()}
+    return {"cooldown_host": host_key(metadata["url"]), "cooldown_until": datetime.fromtimestamp(until, timezone.utc).isoformat()}
 
 
 @exclusive_writer
