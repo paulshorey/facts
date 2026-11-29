@@ -15,6 +15,8 @@ separate atomicity/consistency guarantee for these requests. The bucket credenti
 can overwrite/delete content, and object lock, versioning and bucket backups are
 unsupported. Retain independent local snapshots and manifests. The October 17
 conditional-write smoke test established observed behavior, not a provider guarantee.
+Files above 256 MiB upload in parts with the condition on completion; the root
+README records the November 28 multipart observation.
 
 On Paul’s Mac, use the workspace token `RAILWAY_API_TOKEN` exported from
 `~/.secrets.sh`. Clean noninteractive shells must receive it explicitly;

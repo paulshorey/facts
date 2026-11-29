@@ -191,3 +191,78 @@ def test_every_catalog_artifact_is_required_by_audit_backup_and_verify(corpus, t
         audit(corpus, current=True)
     with pytest.raises(ValueError, match='missing catalog-referenced'):
         handoff.backup(corpus, bundle)
+
+
+@pytest.fixture
+def small_parts(monkeypatch):
+    from facts import artifact_store
+    monkeypatch.setattr(artifact_store,'MULTIPART_THRESHOLD',4);monkeypatch.setattr(artifact_store,'MULTIPART_PART_SIZE',5)
+    return S3Store({'FACTS_S3_ENDPOINT':'https://s3.example.com','FACTS_S3_BUCKET':'evidence',
+        'FACTS_S3_ACCESS_KEY_ID':'fixture-key','FACTS_S3_SECRET_ACCESS_KEY':'fixture-secret'})
+
+
+def part(body):
+    import base64
+    return {'Body':body,'ContentMD5':base64.b64encode(hashlib.md5(body).digest()).decode()}
+
+
+def test_s3_large_objects_use_conditional_multipart_and_read_back(tmp_path,small_parts):
+    store=small_parts;source=tmp_path/'source';source.write_bytes(b'evidence-bytes');digest,size=digest_file(source)
+    target={'Bucket':'evidence','Key':'facts-v1/object'};upload={**target,'UploadId':'upload'}
+    with Stubber(store.client) as stub:
+        stub.add_client_error('get_object','NoSuchKey',http_status_code=404,expected_params=target)
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        for number,body in enumerate([b'evide',b'nce-b',b'ytes'],1):
+            stub.add_response('upload_part',{'ETag':f'"etag{number}"'},{**upload,'PartNumber':number,**part(body)})
+        stub.add_response('complete_multipart_upload',{},{**upload,'IfNoneMatch':'*',
+            'MultipartUpload':{'Parts':[{'PartNumber':n,'ETag':f'"etag{n}"'} for n in (1,2,3)]}})
+        stub.add_response('get_object',{'Body':io.BytesIO(b'evidence-bytes')},target)
+        assert ensure_object(store,'object',source,digest,size)
+        stub.assert_no_pending_responses()
+
+
+def test_s3_multipart_conflict_and_failure_abort_their_parts(tmp_path,small_parts,capsys):
+    from facts.errors import ProjectError
+    store=small_parts;source=tmp_path/'source';source.write_bytes(b'evidence')
+    target={'Bucket':'evidence','Key':'facts-v1/object'};upload={**target,'UploadId':'upload'}
+    with Stubber(store.client) as stub:
+        # Another writer created the key first: keep its bytes and leave no parts behind.
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        stub.add_response('upload_part',{'ETag':'"a"'},{**upload,'PartNumber':1,**part(b'evide')})
+        stub.add_response('upload_part',{'ETag':'"b"'},{**upload,'PartNumber':2,**part(b'nce')})
+        stub.add_client_error('complete_multipart_upload','PreconditionFailed',http_status_code=412)
+        stub.add_response('abort_multipart_upload',{},upload)
+        assert store.put_file('object',source) is False
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        stub.add_client_error('upload_part','SlowDown',service_message='secret detail',http_status_code=503)
+        stub.add_response('abort_multipart_upload',{},upload)
+        with pytest.raises(ProjectError,match=r'Artifact upload failed \(SlowDown\): object') as failure:
+            store.put_file('object',source)
+        assert 'secret detail' not in str(failure.value)
+        # The provider also writes the code, and only the conditional requests can mean the key exists.
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        stub.add_client_error('upload_part','hunter2',http_status_code=412)
+        stub.add_client_error('abort_multipart_upload','AccessDenied',http_status_code=403)
+        with pytest.raises(ProjectError,match=r'Artifact upload failed \(unrecognized code\): object') as failure:
+            store.put_file('object',source)
+        assert 'hunter2' not in str(failure.value) and 'Could not abort the multipart upload for object' in capsys.readouterr().err
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        stub.add_response('upload_part',{'ETag':'"a"'},{**upload,'PartNumber':1,**part(b'evide')})
+        stub.add_response('upload_part',{'ETag':'"b"'},{**upload,'PartNumber':2,**part(b'nce')})
+        stub.add_client_error('complete_multipart_upload','',http_status_code=412)
+        stub.add_response('abort_multipart_upload',{},upload)
+        assert store.put_file('object',source) is False
+        # Explicit repair replaces without a condition, also in parts.
+        stub.add_response('create_multipart_upload',{'UploadId':'upload'},target)
+        stub.add_response('upload_part',{'ETag':'"a"'},{**upload,'PartNumber':1,**part(b'evide')})
+        stub.add_response('upload_part',{'ETag':'"b"'},{**upload,'PartNumber':2,**part(b'nce')})
+        stub.add_response('complete_multipart_upload',{},{**upload,
+            'MultipartUpload':{'Parts':[{'PartNumber':1,'ETag':'"a"'},{'PartNumber':2,'ETag':'"b"'}]}})
+        store.replace_file('object',source)
+        stub.assert_no_pending_responses()
+
+
+def test_multipart_part_size_grows_to_stay_within_the_part_limit():
+    from facts import artifact_store
+    size=5*1024**4
+    assert -(-size//max(artifact_store.MULTIPART_PART_SIZE,-(-size//artifact_store.MULTIPART_MAX_PARTS)))<=artifact_store.MULTIPART_MAX_PARTS

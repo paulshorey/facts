@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import threading
 
+from .errors import FactsRuntimeError
+
 ROOT = Path(__file__).resolve().parents[2]
 _held = {}
 _guard = threading.RLock()
@@ -27,7 +29,7 @@ def writer_lock(root=ROOT):
             try: fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 stream.close()
-                raise RuntimeError('Another collector/backup writer owns this root') from None
+                raise FactsRuntimeError('Another collector/backup writer owns this root') from None
             _held[key] = [stream, 1]
     try: yield
     finally:

@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .artifact_store import DirectoryStore, S3Store, digest_file, ensure_object, safe_path, verify_object
 from .core import ROOT, dumps, now
+from .errors import FactsError, failure_message
 from .runtime import exclusive_writer, writer_lock
 
 VERSION = 'handoff.v2'
@@ -27,7 +28,7 @@ V1_ALLOWED = V1_REQUIRED | {'attempts'}
 
 def object_key(digest):
     if not re.fullmatch(r'[0-9a-f]{64}', digest):
-        raise ValueError('Invalid content digest')
+        raise FactsError('Invalid content digest')
     return f'objects/{digest[:2]}/{digest}'
 
 
@@ -52,7 +53,7 @@ def catalog_fingerprint(database, tables=None):
     if tables is None: tables = PRESERVED_TABLES
     for table in tables:
         if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', table):
-            raise ValueError('Invalid original catalog table')
+            raise FactsError('Invalid original catalog table')
         digest = hashlib.sha256(); count = 0
         for row in database.execute(f'SELECT * FROM "{table}" ORDER BY rowid'):
             digest.update(dumps(list(row)).encode()); digest.update(b'\n'); count += 1
@@ -91,7 +92,7 @@ def load_manifest(bundle, snapshot):
     raw = path.read_bytes(); payload = json.loads(raw)
     version = payload.get('schema_version')
     if version not in {'handoff.v1', VERSION} or hashlib.sha256(raw).hexdigest() != snapshot:
-        raise ValueError('Invalid handoff manifest identity')
+        raise FactsError('Invalid handoff manifest identity')
     tables = set(payload['original_tables'])
     if version == 'handoff.v1':
         valid_inventory = V1_REQUIRED <= tables <= V1_ALLOWED
@@ -100,25 +101,25 @@ def load_manifest(bundle, snapshot):
         valid_inventory = (isinstance(inventory, list) and len(inventory) == len(set(inventory))
                            and tables == set(inventory) and V1_REQUIRED <= tables)
     if not valid_inventory or any(not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name) for name in tables):
-        raise ValueError('Invalid original catalog inventory')
+        raise FactsError('Invalid original catalog inventory')
     seen = set(); sizes = {}
     for item in payload['files']:
         path = str(safe_path(item['path']))
         if (path.split('/')[0] not in {'storage', 'exports', 'topics'} or path in seen
                 or path.endswith(('-wal', '-shm')) or any(p.startswith('.') for p in path.split('/'))):
-            raise ValueError('Invalid or duplicate handoff member')
+            raise FactsError('Invalid or duplicate handoff member')
         object_key(item['sha256'])
         if type(item['size']) is not int or item['size'] < 0:
-            raise ValueError('Invalid handoff member size')
+            raise FactsError('Invalid handoff member size')
         if item['sha256'] in sizes and sizes[item['sha256']] != item['size']:
-            raise ValueError('Conflicting sizes for one content digest')
+            raise FactsError('Conflicting sizes for one content digest')
         sizes[item['sha256']] = item['size']
         seen.add(path)
     for path in seen:
         if any(str(parent) in seen for parent in safe_path(path).parents if str(parent) != '.'):
-            raise ValueError('Handoff file is also a directory')
+            raise FactsError('Handoff file is also a directory')
     if 'storage/catalog.sqlite' not in seen:
-        raise ValueError('Handoff has no catalog')
+        raise FactsError('Handoff has no catalog')
     return payload
 
 
@@ -126,7 +127,7 @@ def load_manifest(bundle, snapshot):
 def backup(root=ROOT, bundle=None):
     root = Path(root).resolve(); bundle = Path(bundle or root / 'storage/handoffs').resolve()
     if root.is_relative_to(bundle) or (bundle.is_relative_to(root) and not bundle.is_relative_to(root/'storage/handoffs')):
-        raise ValueError('Use storage/handoffs inside the collector or a separate external bundle')
+        raise FactsError('Use storage/handoffs inside the collector or a separate external bundle')
     with writer_lock(bundle):
         return _backup(root, bundle)
 
@@ -139,7 +140,7 @@ def _backup(root, bundle):
             source.backup(target)
             target.execute('PRAGMA journal_mode=DELETE')
             if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                raise ValueError('Catalog integrity check failed')
+                raise FactsError('Catalog integrity check failed')
             original = catalog_fingerprint(target)
             required_artifacts = catalog_artifacts(target)
         source.close(); target.close()
@@ -147,10 +148,11 @@ def _backup(root, bundle):
         for folder in ['storage', 'exports', 'topics']:
             for path in sorted((root / folder).rglob('*')):
                 relative = path.relative_to(root)
-                if path.is_relative_to(bundle) or any(p in {'backups', 'locks', 'handoffs', '__pycache__'} for p in relative.parts):
+                if (path.is_relative_to(bundle) or [p.lower() for p in relative.parts[:2]] == ['storage', 'diagnostics']
+                        or any(p in {'backups', 'locks', 'handoffs', '__pycache__'} for p in relative.parts)):
                     continue
                 if path.is_symlink():
-                    raise ValueError('Symlinks are not portable evidence')
+                    raise FactsError('Symlinks are not portable evidence')
                 if not path.is_file() or '.sqlite' in path.name or any(p.startswith('.') for p in relative.parts) or path.suffix in {'.tmp', '.lock', '.env', '.pem', '.key'}:
                     continue
                 if path.name.startswith('.env'):
@@ -161,14 +163,14 @@ def _backup(root, bundle):
             before = path.stat()
             digest, size = digest_file(path)
             if relative.startswith('storage/objects/') and path.name != digest:
-                raise ValueError('Original content-addressed object is corrupt: ' + relative)
+                raise FactsError('Original content-addressed object is corrupt: ' + relative)
             ensure_object(store, object_key(digest), path, digest, size)
             after = path.stat()
             if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                raise ValueError('Source file changed during backup: ' + relative)
+                raise FactsError('Source file changed during backup: ' + relative)
             files.append({'path': relative, 'sha256': digest, 'size': size})
         if required_artifacts - {item['path'] for item in files}:
-            raise ValueError('Backup is missing catalog-referenced artifacts')
+            raise FactsError('Backup is missing catalog-referenced artifacts')
         payload = {'schema_version': VERSION, 'created_at': now(), 'files': files,
                    'original_tables': original, 'original_table_inventory': list(original)}
         identity = hashlib.sha256(dumps(payload).encode()).hexdigest()
@@ -188,9 +190,9 @@ def verify(bundle, snapshot):
     with sqlite3.connect(f'file:{store.path(object_key(catalog["sha256"]))}?mode=ro&immutable=1', uri=True) as database:
         if (database.execute('PRAGMA integrity_check').fetchone()[0] != 'ok'
                 or catalog_fingerprint(database, payload['original_tables']) != payload['original_tables']):
-            raise ValueError('Restored catalog does not match its manifest')
+            raise FactsError('Restored catalog does not match its manifest')
         if catalog_artifacts(database) - {item['path'] for item in payload['files']}:
-            raise ValueError('Handoff omits catalog-referenced artifacts')
+            raise FactsError('Handoff omits catalog-referenced artifacts')
     database.close()
     return {'snapshot': snapshot, 'verified_files': len(payload['files']), 'integrity': 'ok'}
 
@@ -199,7 +201,7 @@ def restore(bundle, snapshot, destination):
     payload = load_manifest(bundle, snapshot); verify(bundle, snapshot)
     destination = Path(destination).resolve()
     if destination.exists():
-        raise ValueError('Restore requires a new destination directory')
+        raise FactsError('Restore requires a new destination directory')
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.restore-') as temporary:
         scratch = Path(temporary) / 'restored'; scratch.mkdir(mode=0o700)
@@ -208,7 +210,7 @@ def restore(bundle, snapshot, destination):
             path = scratch / str(safe_path(item['path'])); path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(store.path(object_key(item['sha256'])), path); path.chmod(0o600)
             if digest_file(path) != (item['sha256'], item['size']):
-                raise ValueError('Restored file does not match manifest')
+                raise FactsError('Restored file does not match manifest')
         scratch.rename(destination)
     return {'snapshot': snapshot, 'restored_files': len(payload['files']), 'integrity': 'ok'}
 
@@ -216,7 +218,7 @@ def restore(bundle, snapshot, destination):
 @exclusive_writer
 def deliver(bundle, snapshot, remote, workers=4, progress=None):
     if workers not in range(1, 33):
-        raise ValueError('Use one through thirty-two delivery workers')
+        raise FactsError('Use one through thirty-two delivery workers')
     payload = load_manifest(bundle, snapshot); verify(bundle, snapshot)
     local = DirectoryStore(bundle)
     objects = list({f['sha256']: f for f in payload['files']}.values())
@@ -247,7 +249,7 @@ def list_snapshots(store):
         with store.open(key) as stream: raw = stream.read()
         value = json.loads(raw)
         if hashlib.sha256(raw).hexdigest() != match[1]:
-            raise ValueError('Listed manifest identity mismatch')
+            raise FactsError('Listed manifest identity mismatch')
         entries.append({'snapshot': match[1], 'created_at': value.get('created_at'),
                         'files': len(value['files']), 'schema_version': value.get('schema_version')})
     return {'destination': store.identity, 'snapshots': entries,
@@ -263,7 +265,7 @@ def repair(bundle, snapshot, remote, digest=None):
         key = manifest_key(snapshot)
     else:
         if digest not in {f['sha256'] for f in payload['files']}:
-            raise ValueError('Repair digest is outside this snapshot')
+            raise FactsError('Repair digest is outside this snapshot')
         key = object_key(digest)
     source = local.path(key); expected, size = digest_file(source)
     try:
@@ -288,7 +290,7 @@ def repair(bundle, snapshot, remote, digest=None):
             with remote.open(key) as original: shutil.copyfileobj(original, check)
             check.flush()
             if digest_file(check.name) != observed:
-                raise ValueError('Replica changed during repair; inspect quarantine before retrying')
+                raise FactsError('Replica changed during repair; inspect quarantine before retrying')
         remote.replace_file(key, source)
         verify_object(remote, key, expected, size)
         result['state'] = 'repaired'; journal(folder/'repair.json', result)
@@ -300,7 +302,7 @@ def repair(bundle, snapshot, remote, digest=None):
 @exclusive_writer
 def receive(bundle, snapshot, remote, workers=4, progress=None):
     if workers not in range(1, 33):
-        raise ValueError('Use one through thirty-two retrieval workers')
+        raise FactsError('Use one through thirty-two retrieval workers')
     local = DirectoryStore(bundle)
     # Manifest bytes are addressed by their own digest, just like file objects.
     key = manifest_key(snapshot)
@@ -310,7 +312,7 @@ def receive(bundle, snapshot, remote, workers=4, progress=None):
             shutil.copyfileobj(stream, output)
         digest, size = digest_file(manifest)
         if digest != snapshot:
-            raise ValueError('Remote manifest digest mismatch')
+            raise FactsError('Remote manifest digest mismatch')
         ensure_object(local, key, manifest, digest, size)
         payload = load_manifest(bundle, snapshot)
         def retrieve(item):
@@ -325,7 +327,7 @@ def receive(bundle, snapshot, remote, workers=4, progress=None):
                     shutil.copyfileobj(stream, output)
                 output.flush()
                 if digest_file(path) != (item['sha256'], item['size']):
-                    raise ValueError('Remote object digest mismatch')
+                    raise FactsError('Remote object digest mismatch')
                 ensure_object(local, key, path, item['sha256'], item['size'])
         objects = list({f['sha256']: f for f in payload['files']}.values())
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -382,7 +384,8 @@ def main():
                           else receive(bundle, args.snapshot, remote, args.workers, progress))
         print(json.dumps(result, indent=2))
     except Exception as error:
-        raise SystemExit(f'Handoff failed: {type(error).__name__}. Inspect inputs/configuration without printing credentials.') from None
+        # Project-authored messages are shown; driver errors can carry credentials and are not.
+        raise SystemExit(failure_message('Handoff', error, args.root, 'handoff-'+args.command)) from None
 
 
 if __name__ == '__main__': main()

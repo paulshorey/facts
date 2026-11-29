@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from .core import ROOT, dumps, now, ident
+from .errors import FactsError, failure_message
 from .runtime import writer_lock
 
 from .postgres_schema import MIRROR_SCHEMA as SCHEMA, migrate
@@ -27,7 +28,7 @@ def synchronized_kinds(store):
 @contextlib.contextmanager
 def catalog_snapshot(store):
     if store.db.in_transaction:
-        raise ValueError('Commit local changes before syncing the catalog')
+        raise FactsError('Commit local changes before syncing the catalog')
     store.db.execute('BEGIN')
     try:
         yield
@@ -78,7 +79,7 @@ def sync_records(store, connection, *, artifact_manifest=None):
         previous = connection.execute('''SELECT r.artifact_manifest FROM facts.mirror_state s
             JOIN facts.import_receipts r ON r.id=s.receipt_id WHERE s.id='current' ''').fetchone()
         if artifact_manifest is None and previous and previous[0] is not None:
-            raise ValueError('A linked mirror cannot be downgraded to an unlinked import')
+            raise FactsError('A linked mirror cannot be downgraded to an unlinked import')
         # Serialize mirror writers before taking the local snapshot. Ordinary
         # PostgreSQL readers still see the previous committed mirror during COPY.
         connection.execute('LOCK TABLE facts.records IN SHARE ROW EXCLUSIVE MODE')
@@ -94,7 +95,7 @@ def sync_records(store, connection, *, artifact_manifest=None):
                 with cursor.copy('COPY facts_sync_stage (kind,id,topic,payload,synced_at) FROM STDIN') as copy:
                     for kind, rid, topic, payload in records(store):
                         if kind not in kinds:
-                            raise ValueError('Record kind is outside the synchronized catalog')
+                            raise FactsError('Record kind is outside the synchronized catalog')
                         copy.write_row((kind, rid, topic, Jsonb(payload), synced_at))
                         counts[kind] += 1
                         leaves.append(hashlib.sha256(dumps([kind, rid, topic, payload]).encode()).hexdigest())
@@ -143,23 +144,23 @@ def validate_delivery(root, bundle, snapshot, receipt_path, destination):
     from .handoff import load_manifest, verify
     from .artifact_store import digest_file
     if not destination.startswith('s3:'):
-        raise ValueError('Operational database imports require the configured S3 replica')
+        raise FactsError('Operational database imports require the configured S3 replica')
     manifest=load_manifest(bundle,snapshot);verify(bundle,snapshot)
     catalog=next(f for f in manifest['files'] if f['path']=='storage/catalog.sqlite')
     if digest_file(Path(root)/'storage/catalog.sqlite') != (catalog['sha256'],catalog['size']):
-        raise ValueError('Sync a restored snapshot root to link its artifact manifest')
+        raise FactsError('Sync a restored snapshot root to link its artifact manifest')
     # The read model also loads the root's organized Parquet values; they must be the snapshot's bytes.
     for entry in manifest['files']:
         if entry['path'].startswith('storage/organized/tables/'):
             path=Path(root)/entry['path']
             if not path.is_file() or digest_file(path) != (entry['sha256'],entry['size']):
-                raise ValueError('Restored root organized table files differ from the snapshot manifest')
+                raise FactsError('Restored root organized table files differ from the snapshot manifest')
     receipt=json.loads(Path(receipt_path).read_text())
     if (receipt.get('snapshot') != snapshot or not receipt.get('verified_at')
             or receipt.get('destination') != destination
             or type(receipt.get('verified_objects')) is not int
             or receipt['verified_objects'] != len({f['sha256'] for f in manifest['files']})):
-        raise ValueError('Artifact delivery receipt does not match this snapshot and S3 destination')
+        raise FactsError('Artifact delivery receipt does not match this snapshot and S3 destination')
 
 
 def main():
@@ -176,16 +177,20 @@ def main():
     if args.migrate or args.migration_status:
         if args.apply:
             p.error('--migrate/--migration-status cannot be combined with --apply')
-        return _run_migrations(apply=args.migrate)
+        return _run_migrations(args.migrate, args.root)
     if args.apply and not (args.snapshot and args.bundle and args.artifact_receipt):
         p.error('--apply requires --snapshot, --bundle and the configured S3 --artifact-receipt')
     # Keep the snapshot check, mirror commit and local receipt under one root owner.
     # Read-only inspection must not create a writer lock or any storage directories.
-    with writer_lock(args.root) if args.apply else contextlib.nullcontext():
-        return _run_import(args)
+    try:
+        with writer_lock(args.root) if args.apply else contextlib.nullcontext():
+            return _run_import(args)
+    except Exception as error:
+        # _run_import reports its own failures; this covers taking and releasing the writer lock.
+        raise SystemExit(failure_message('PostgreSQL sync', error, args.root, 'postgres-sync')) from None
 
 
-def _run_migrations(apply):
+def _run_migrations(apply, root=ROOT):
     from .postgres_schema import compatible, status
     url=os.environ.get('FACTS_DATABASE_URL')
     if not url:raise SystemExit('Set FACTS_DATABASE_URL in the environment; do not pass credentials as command arguments.')
@@ -201,10 +206,8 @@ def _run_migrations(apply):
             rows=status(conn)
             print(json.dumps({'applied_now':applied,'compatible':compatible(rows),
                               'pending':[r['version'] for r in rows if not r['applied']],'migrations':rows}))
-    except ValueError:
-        raise
     except Exception as error:
-        raise SystemExit(f'PostgreSQL migration failed: {type(error).__name__}; inspect private diagnostics without printing connection credentials.')
+        raise SystemExit(failure_message('PostgreSQL migration', error, root, 'postgres-migrate')) from None
 
 
 def _run_import(args):
@@ -223,7 +226,7 @@ def _run_import(args):
             digest,size=digest_file(DirectoryStore(args.bundle).path(key))
             verify_object(replica,key,digest,size)
         elif args.artifact_receipt or args.bundle:
-            raise ValueError('Artifact options require --snapshot')
+            raise FactsError('Artifact options require --snapshot')
         import psycopg
         url=os.environ.get('FACTS_DATABASE_URL')
         if not url:raise SystemExit('Set FACTS_DATABASE_URL in the environment; do not pass credentials as command arguments.')
@@ -236,8 +239,8 @@ def _run_import(args):
         journal(args.root/'storage/deliveries/postgres'/target_id/f'{result["receipt_id"]}.json', result)
         print(json.dumps(result))
     except Exception as error:
-        # Driver errors can include connection details; report only the error class.
-        raise SystemExit(f'PostgreSQL sync failed: {type(error).__name__}; inspect private diagnostics without printing connection credentials.')
+        # Driver errors can include connection details: only project-authored messages are shown.
+        raise SystemExit(failure_message('PostgreSQL sync', error, args.root, 'postgres-sync')) from None
     finally:
         s.db.close()
 

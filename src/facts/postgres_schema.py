@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 
+from .errors import FactsError
+
 MIRROR_SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS facts;
 CREATE TABLE IF NOT EXISTS facts.records (
@@ -348,13 +350,13 @@ def migrate(connection, lock):
     applied = dict(connection.execute('SELECT version, checksum FROM facts.schema_migrations').fetchall())
     known = {version for version, _, _ in MIGRATIONS}
     if set(applied) - known:
-        raise ValueError('Database has migrations newer than this code; update the collector first')
+        raise FactsError('Database has migrations newer than this code; update the collector first')
     newly = []
     for version, name, sql in MIGRATIONS:
         digest = checksum(sql)
         if version in applied:
             if applied[version] != digest:
-                raise ValueError(f'Applied migration {version} ({name}) differs from this code')
+                raise FactsError(f'Applied migration {version} ({name}) differs from this code')
             continue
         connection.execute(sql)
         connection.execute('INSERT INTO facts.schema_migrations (version,name,checksum) VALUES (%s,%s,%s)',
