@@ -6,15 +6,16 @@ writer locks as backup. Remote replicas are never examined or changed.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
 
-from .artifact_store import DirectoryStore
+from .artifact_store import DirectoryStore, digest_file, verify_object
 from .core import ROOT, now
-from .errors import FactsError
-from .handoff import catalog_artifacts, journal, load_manifest, manifest_key
+from .errors import FactsError, ProjectError
+from .handoff import catalog_artifacts, journal, load_manifest, manifest_key, object_key
 from .runtime import writer_lock
 
 SNAPSHOT = re.compile(r'[0-9a-f]{64}')
@@ -72,19 +73,20 @@ def _handoff_plan(root, bundle, keep_last, pinned):
     reasons = _reasons(root, bundle, snapshots, keep_last, pinned)
     kept = {s for s, why in reasons.items() if why}
     referenced = {s: {f['sha256'] for f in payload['files']} for s, payload in snapshots.items()}
-    kept_objects = set().union(*(referenced[s] for s in kept))
-    any_objects = set().union(*referenced.values())
-    pool = {path.name: path for path in _tree(bundle / 'objects')} if (bundle / 'objects').is_dir() else {}
+    kept_objects = {object_key(d) for s in kept for d in referenced[s]}
+    any_objects = {object_key(d) for digests in referenced.values() for d in digests}
+    # Keyed by the exact key verify and restore open; store.path refuses symlinks and escapes.
+    pool = {key: store.path(key) for key in store.keys('objects')} if (bundle / 'objects').exists() else {}
     missing = sorted(kept_objects - set(pool))
-    released = [path for name, path in pool.items() if name not in kept_objects and name in any_objects]
-    unreferenced = [path for name, path in pool.items() if name not in any_objects]
+    released = [path for key, path in pool.items() if key not in kept_objects and key in any_objects]
+    unreferenced = [path for key, path in pool.items() if key not in any_objects]
     manifests = [store.path(manifest_key(s)) for s in sorted(snapshots) if s not in kept]
     # Export files a kept snapshot can restore, with the size it recorded for each.
     preserved = {}
     for snapshot in kept:
         for item in snapshots[snapshot]['files']:
             if match := EXPORT.fullmatch(item['path']):
-                preserved.setdefault((match[1], match[2]), {}).setdefault(snapshot, {})[match[3]] = item['size']
+                preserved.setdefault((match[1], match[2]), {}).setdefault(snapshot, {})[match[3]] = (item['sha256'], item['size'])
     listing = [{'snapshot': s, 'created_at': snapshots[s].get('created_at'), 'files': len(snapshots[s]['files']),
                 'logical_bytes': sum(f['size'] for f in snapshots[s]['files']),
                 'action': 'keep' if s in kept else 'prune', 'kept_because': reasons[s]}
@@ -105,16 +107,19 @@ def _export_plan(root, keep_exports, preserved):
     catalog = root / 'storage/catalog.sqlite'
     parents = sorted(path for path in (root / 'exports').glob('*/organized-v1') if path.is_dir())
     if not parents:
-        return {'report': {'topics': [], 'reclaimable_bytes': 0}, 'delete': []}
+        return {'report': {'topics': [], 'reclaimable_bytes': 0}, 'delete': [], 'stale': [], 'recovery': set()}
     cited = set()
     if catalog.is_file():
         with sqlite3.connect(f'file:{catalog}?mode=ro', uri=True) as database:
             for path in catalog_artifacts(database):
                 if match := EXPORT.fullmatch(path): cited.add((match[1], match[2]))
         database.close()
-    topics, delete = [], []
+    topics, delete, stale, recovery = [], [], [], set()
     for parent in parents:
         topic = parent.parent.name
+        linked = any(path.is_symlink() for path in [root / 'exports', parent.parent, parent])
+        if not linked:
+            stale += [path for path in parent.glob('.prune-snapshot_*') if path.is_dir() and not path.is_symlink()]
         folders = sorted(path for path in parent.iterdir() if path.is_dir() and path.name.startswith('snapshot_'))
         exported, reasons = {}, {folder.name: [] for folder in folders}
         for folder in folders:
@@ -134,9 +139,18 @@ def _export_plan(root, keep_exports, preserved):
         for folder in folders:
             name = folder.name; files = _tree(folder); size = _size(files)
             if (topic, name) in cited: reasons[name].append('referenced by the catalog')
-            present = {path.relative_to(folder).as_posix(): path.stat().st_size for path in files}
-            restorable = any(all(members.get(path) == length for path, length in present.items())
-                             for members in preserved.get((topic, name), {}).values())
+            if linked or folder.is_symlink() or any(path.is_symlink() or not (path.is_file() or path.is_dir()) for path in folder.rglob('*')):
+                reasons[name].append('reached through or holding a symlink or special file')
+            present = {path.relative_to(folder).as_posix(): path for path in files}
+            sized = [members for members in preserved.get((topic, name), {}).values()
+                     if all(path in members and members[path][1] == item.stat().st_size for path, item in present.items())]
+            restorable = bool(sized)
+            if not reasons[name] and sized:
+                # Only a folder that would otherwise go is hashed; same-size edits must not pass.
+                hashed = {path: digest_file(item) for path, item in present.items()}
+                sized = [members for members in sized if all(members[path] == found for path, found in hashed.items())]
+                restorable = bool(sized)
+                if sized: recovery.update(hashed.values())
             if not reasons[name] and not restorable:
                 reasons[name].append('not restorable from a kept handoff snapshot; back up first')
             rows.append({'snapshot': name, 'exported_at': exported[name] or None, 'bytes': size,
@@ -145,7 +159,9 @@ def _export_plan(root, keep_exports, preserved):
             if not reasons[name]: delete.append(folder)
         topics.append({'topic': topic, 'snapshots': rows,
                        'reclaimable_bytes': sum(row['bytes'] for row in rows if row['action'] == 'prune')})
-    return {'report': {'topics': topics, 'reclaimable_bytes': sum(t['reclaimable_bytes'] for t in topics)}, 'delete': delete}
+    return {'report': {'topics': topics, 'interrupted_prune_folders': len(stale),
+                       'reclaimable_bytes': sum(t['reclaimable_bytes'] for t in topics)},
+            'delete': delete, 'stale': stale, 'recovery': recovery}
 
 
 def _plan(root, bundle, keep_last, keep_exports, pinned):
@@ -169,19 +185,39 @@ def prune(root=ROOT, bundle=None, *, keep_last=1, keep_exports=1, pinned=(), app
     root = Path(root).resolve(); bundle = Path(bundle or root / 'storage/handoffs').resolve()
     if keep_last < 1 or keep_exports < 1:
         raise FactsError('Keep at least one handoff snapshot and one organized export per topic')
+    if root.is_relative_to(bundle) or (bundle.is_relative_to(root) and not bundle.is_relative_to(root / 'storage/handoffs')):
+        raise FactsError('Use storage/handoffs inside the collector or a separate external bundle')
     pinned = set(pinned)
     if not apply:
         # No locks and no writes: a concurrent backup or export can make this report stale.
-        report, _, _ = _plan(root, bundle, keep_last, keep_exports, pinned)
+        try: report, _, _ = _plan(root, bundle, keep_last, keep_exports, pinned)
+        except ProjectError: raise
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error) as error:
+            # A project error keeps the CLI from saving a traceback file in report mode.
+            raise FactsError(f'Retention state could not be read ({type(error).__name__}); nothing was deleted') from None
         return {'mode': 'dry-run', **report, 'note': 'Nothing was deleted. Re-run with --apply while collection, export and backup are idle.'}
     with writer_lock(root), writer_lock(bundle):
         report, handoff, exports = _plan(root, bundle, keep_last, keep_exports, pinned)
         if handoff and handoff['missing']:
             raise FactsError(f'{len(handoff["missing"])} objects of kept snapshots are missing from the pool; '
                              'verify the kept snapshots before pruning')
-        # Manifests go first, so an interruption never leaves a manifest without its objects.
+        targets = [*(handoff['delete'] if handoff else []), *exports['delete'], *exports['stale']]
+        if any(path.is_symlink() or path.resolve() != path for path in targets):
+            raise FactsError('A path to delete is or passes through a symlink; nothing was deleted')
+        # The pool copy of every export file about to go must still hash to what the manifest recorded.
+        store = DirectoryStore(bundle)
+        for digest, size in sorted(exports['recovery']):
+            verify_object(store, object_key(digest), digest, size)
+        # Manifests go first, durably, so an interruption never leaves a manifest without its objects.
+        manifests = [path for path in (handoff['delete'] if handoff else []) if path.parent == bundle / 'manifests']
+        for path in manifests: path.unlink()
+        if manifests:
+            handle = os.open(bundle / 'manifests', os.O_RDONLY)
+            try: os.fsync(handle)
+            finally: os.close(handle)
         for path in (handoff['delete'] if handoff else []):
-            path.unlink()
+            if path not in manifests: path.unlink()
+        for folder in exports['stale']: shutil.rmtree(folder)
         for folder in exports['delete']:
             # Rename first: a half-removed folder must not look like a complete export.
             doomed = folder.with_name('.prune-' + folder.name); folder.rename(doomed); shutil.rmtree(doomed)

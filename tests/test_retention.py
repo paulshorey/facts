@@ -111,10 +111,11 @@ def test_exports_are_kept_unless_a_kept_snapshot_can_restore_them(history):
     rows = {r['snapshot']: r for r in prune(root)['organized_exports']['topics'][0]['snapshots']}
     assert rows['snapshot_cc']['action'] == 'keep' and 'back up first' in rows['snapshot_cc']['kept_because'][0]
     assert rows['snapshot_aa']['action'] == 'prune'
-    # A changed file no longer matches what the kept snapshot recorded.
-    (root/'exports/topic/organized-v1/snapshot_aa/observations.jsonl').write_text('edited after backup')
-    rows = {r['snapshot']: r for r in prune(root)['organized_exports']['topics'][0]['snapshots']}
-    assert rows['snapshot_aa']['action'] == 'keep'
+    # A changed file no longer matches what the kept snapshot recorded, even at the same size.
+    for edited in ['edited after backup', 'new rows']:
+        (root/'exports/topic/organized-v1/snapshot_aa/observations.jsonl').write_text(edited)
+        rows = {r['snapshot']: r for r in prune(root)['organized_exports']['topics'][0]['snapshots']}
+        assert rows['snapshot_aa']['action'] == 'keep' and not rows['snapshot_aa']['restorable_from_kept_handoff']
     # A broken pointer protects every export of that topic.
     (root/'exports/topic/organized-v1/latest.json').write_text('{"snapshot": "snapshot_gone"}')
     assert prune(root)['organized_exports']['reclaimable_bytes'] == 0
@@ -168,3 +169,53 @@ def test_cli_reports_by_default_and_requires_apply_to_delete(history, monkeypatc
     handoff.main()
     assert json.loads(capsys.readouterr().out)['mode'] == 'applied'
     assert not DirectoryStore(bundle).path(handoff.manifest_key(snapshots[2])).exists()
+
+
+def test_symlinks_and_damaged_recovery_copies_stop_deletion(history, tmp_path):
+    root, bundle, snapshots = history
+    organized = root/'exports/topic/organized-v1'
+    # The pool copy that would restore the prunable export is damaged at the same size.
+    store = DirectoryStore(bundle)
+    rows = next(f for f in handoff.load_manifest(bundle, snapshots[3])['files'] if f['path'].endswith('snapshot_aa/observations.jsonl'))
+    held = store.path(handoff.object_key(rows['sha256'])); saved = held.read_bytes(); held.write_bytes(b'x' * len(saved))
+    before = tree(bundle)
+    with pytest.raises(ProjectError, match='do not match'): prune(root, apply=True)
+    assert [row for row in tree(bundle) if 'locks' not in row[0]] == [row for row in before if 'locks' not in row[0]]
+    assert (organized/'snapshot_aa').is_dir()
+    held.write_bytes(saved)
+    # An export holding a symlink, or reached through one, is never deleted.
+    outside = tmp_path/'outside'; outside.mkdir(); (outside/'keep.txt').write_text('keep')
+    (organized/'snapshot_aa'/'link').symlink_to(outside)
+    rows = {r['snapshot']: r for r in prune(root)['organized_exports']['topics'][0]['snapshots']}
+    assert 'symlink' in rows['snapshot_aa']['kept_because'][0]
+    (organized/'snapshot_aa'/'link').unlink()
+    # A pool redirected outside the bundle stops everything, in both modes.
+    pool = bundle/'objects'; moved = tmp_path/'pool'; pool.rename(moved); pool.symlink_to(moved)
+    (moved/'zz').mkdir(); (moved/'zz'/'stray').write_text('stray')
+    for apply in [False, True]:
+        with pytest.raises(ProjectError, match='escapes'): prune(root, apply=apply)
+    assert (moved/'zz'/'stray').exists() and (outside/'keep.txt').exists() and (organized/'snapshot_aa').is_dir()
+
+
+def test_misplaced_copy_does_not_stand_in_for_a_kept_object(history):
+    root, bundle, snapshots = history
+    store = DirectoryStore(bundle)
+    catalog = next(f for f in handoff.load_manifest(bundle, snapshots[0])['files'] if f['path'] == 'storage/catalog.sqlite')
+    held = store.path(handoff.object_key(catalog['sha256'])); (bundle/'objects'/'zz').mkdir()
+    held.rename(bundle/'objects'/'zz'/held.name)
+    assert prune(root)['handoff']['kept_objects_missing_from_pool'] == 1
+    with pytest.raises(ProjectError, match='missing from the pool'): prune(root, apply=True)
+    assert (bundle/'objects'/'zz'/held.name).exists()
+
+
+def test_report_mode_failures_write_no_diagnostics_and_apply_clears_interrupted_folders(history, monkeypatch, capsys):
+    root, bundle, snapshots = history
+    organized = root/'exports/topic/organized-v1'
+    (organized/'.prune-snapshot_old').mkdir(); (organized/'.prune-snapshot_old'/'rows').write_text('half removed')
+    assert prune(root)['organized_exports']['interrupted_prune_folders'] == 1
+    prune(root, apply=True)
+    assert sorted(p.name for p in organized.iterdir()) == ['latest.json', 'snapshot_bb']
+    (bundle/'latest.json').write_text('not json')
+    monkeypatch.setattr('sys.argv', ['facts-handoff', 'prune', '--root', str(root)])
+    with pytest.raises(SystemExit) as error: handoff.main()
+    assert 'could not be read' in str(error.value.code) and not (root/'storage/diagnostics').exists()

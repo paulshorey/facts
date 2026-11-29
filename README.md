@@ -540,7 +540,7 @@ free; it deletes nothing unless `--apply` is given:
 ```bash
 .venv/bin/facts-handoff prune                      # report only: no locks, no writes
 .venv/bin/facts-handoff prune --keep-last 3 --keep-exports 2 --keep '<snapshot-sha256>'
-.venv/bin/facts-handoff prune --keep-last 3 --apply  # deletes what that report listed
+.venv/bin/facts-handoff prune --keep-last 3 --keep-exports 2 --keep '<snapshot-sha256>' --apply
 ```
 
 A handoff snapshot is always kept when it is among the newest `--keep-last`
@@ -554,17 +554,22 @@ including files left by an interrupted backup. Every manifest must load, and wit
 Organized exports are pruned per topic under `exports/<topic>/organized-v1/`. A
 snapshot folder is kept when `latest.json` names it, it is among the newest
 `--keep-exports` (default 1) by `exported_at`, the catalog references a file in
-it, or no kept handoff snapshot records all of its files at their current sizes.
-So run `backup` before pruning exports. A missing or dangling `latest.json` keeps
-every export of that topic. The size comparison is not a hash; `verify` the kept
-handoff snapshot when that matters.
+it, or no kept handoff snapshot records every one of its files with the same size
+and SHA-256. So run `backup` before pruning exports. A missing or dangling
+`latest.json` keeps every export of that topic, and so does a symlink or special
+file in or above the folder. `--apply` also re-hashes the pool copy of each export
+file it is about to delete and stops if one is damaged.
 
 The report gives counts and bytes for each category. It runs without locks, so a
 concurrent backup or export can make it stale; in particular, objects of a backup
-still in progress appear as belonging to no manifest. `--apply` takes the collector
-and bundle writer locks, recomputes the plan, deletes manifests before objects and
-saves the result under `storage/handoffs/prunes/`. Run it only while collection,
-export and backup are idle. `storage/backups/` is reported but never deleted, and
+still in progress appear as belonging to no manifest. It creates and changes no
+project file; reading the WAL catalog can leave SQLite's own `-shm`/`-wal`
+sidecars, as other read-only commands do. `--apply` takes the collector and bundle
+writer locks, recomputes the plan under the same options (it does not replay an
+earlier report), refuses any symlinked path, deletes manifests before objects and
+saves the result under `storage/handoffs/prunes/`. It also removes `.prune-*`
+folders left in an export directory by an interrupted run. Run it only while
+collection, export and backup are idle. `storage/backups/` is reported but never deleted, and
 the S3 replica is neither examined nor changed. With an external
 `--bundle`, PostgreSQL receipts are read from `--root`; pin snapshots that another
 root's imports depend on.
