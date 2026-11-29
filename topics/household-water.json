@@ -8,6 +8,26 @@
   "languages": [
     "en"
   ],
+  "collection": {
+    "discovery": {
+      "link_hosts": ["gov", "edu", "awwa.org", "waterrf.org", "nrwa.org", "ngwa.org", "who.int", "unicef.org", "pacinst.org", "uswateralliance.org"]
+    },
+    "grouping": {
+      "stopwords": ["water", "household", "households", "supply", "domestic", "estimated", "estimate", "estimates", "population", "percent", "year"],
+      "actions": ["withdr", "suppl", "serv", "estimat", "increas", "decreas", "declin", "revis", "publish", "releas", "exclud", "includ"]
+    },
+    "categories": [
+      {"id": "public-supply", "terms": ["public supply", "public-supply", "community water system", "water system", "utility"]},
+      {"id": "self-supplied", "terms": ["self-supplied", "self supplied", "private well", "domestic well", "cistern"]},
+      {"id": "use-estimates", "terms": ["withdrawal", "gallons", "per capita", "consumptive", "water use"]},
+      {"id": "access-plumbing", "terms": ["plumbing", "piped water", "hauled", "without running water", "access"]},
+      {"id": "coverage-methods", "terms": ["methodolog", "coefficient", "survey", "american community survey", "american housing survey", "sampling", "definition"]},
+      {"id": "geography", "terms": ["state", "county", "tribal", "rural", "urban", "territory"]},
+      {"id": "quality-compliance", "terms": ["violation", "contaminant", "lead", "safe drinking water", "boil water"]},
+      {"id": "affordability", "terms": ["affordab", "rate", "bill", "shutoff", "arrears"]},
+      {"id": "other", "terms": []}
+    ]
+  },
   "searches": [
     {
       "family": "primary-series",

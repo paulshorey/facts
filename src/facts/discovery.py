@@ -1,16 +1,18 @@
 """Persistent link following and follow-up query expansion."""
 import json
 import re
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 from .runtime import exclusive_writer
 from .core import canonical_url, dumps, ident
+from .topic_config import settings
 
 
 @exclusive_writer
 def follow_links(store, topic, limit=150):
     rows = store.db.execute("SELECT DISTINCT s.id,s.url,c.artifact,c.text_artifact,c.metadata FROM sources s JOIN topic_sources t ON t.source=s.id JOIN captures c ON c.source=s.id WHERE t.topic=? AND c.level IN ('direct_http','provider_extract') AND c.state='succeeded'", (topic,)).fetchall()
     found = 0
+    rules = settings(store, topic)
     for row in rows:
         links = []
         metadata = json.loads(row['metadata'])
@@ -28,8 +30,7 @@ def follow_links(store, topic, limit=150):
                 break
             if len(title) < 12 or any(t in url.lower() for t in ['/login','/subscribe','/privacy','/terms','/author/','/tag/','/category/','facebook.com','instagram.com','mailto:']):
                 continue
-            host = (urlsplit(url).hostname or '').lower()
-            useful = any(t in host for t in ['reuters.com','apnews.com','nytimes.com','washingtonpost.com','propublica.org','citizen.org','citizensforethics.org','gao.gov','cbo.gov','treasury.gov','whitehouse.gov','congress.gov','house.gov','senate.gov','usaspending.gov']) or url.lower().endswith(('.pdf','.xlsx','.csv','.json'))
+            useful = rules.follows(url)
             if not useful:
                 continue
             try:
@@ -45,12 +46,18 @@ def follow_links(store, topic, limit=150):
     print(f'{topic}: queued {found} new linked sources')
 
 
+def followup_objective(topic, query, cutoff):
+    """Search objective for one follow-up; the cutoff is the topic's ``date_to`` when set."""
+    return f'Collect concrete original sources, itemized examples and datasets for {topic}: {query}.' + (f' Evidence cutoff {cutoff}.' if cutoff else '')
+
+
 @exclusive_writer
 def expand_followups(store, topic, limit=15):
     rows=store.db.execute('SELECT query,origin FROM followups WHERE topic=? ORDER BY rowid', (topic,)).fetchall()
+    cutoff = settings(store, topic).date_to
     prepared = 0
     for row in rows:
-        payload={'family':'followup','objective':f'Collect concrete original sources, itemized examples and datasets for {topic}: {row[0]}. Evidence cutoff 2026-10-16.', 'search_queries':[row[0]]}
+        payload={'family':'followup','objective':followup_objective(topic,row[0],cutoff), 'search_queries':[row[0]]}
         qid=ident('search',topic,payload)
         if prepared >= limit:
             break

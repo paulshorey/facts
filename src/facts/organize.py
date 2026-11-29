@@ -11,9 +11,10 @@ import pyarrow.parquet as pq
 from .contracts import PROMPT_VERSION, TAXONOMY_VERSION, VERSION
 from .runtime import exclusive_writer
 from .core import MODEL, ROOT, dumps, ident, now
-from .organize_fields import FACETS, adapt_item, measurement, parse_date, plain, pointer
+from .organize_fields import adapt_item, measurement, parse_date, plain, pointer
 from .organize_llm import Budget, enqueue, run_jobs, settings
 from .organize_store import OrganizedStore, name_key
+from .topic_config import cached_settings
 from .organize_tables import infer_mapping, mapping_input, normalize_table, raw_rows, repair_mapping, validate_mapping
 
 ADAPTER_VERSION = "observations-v6"
@@ -135,7 +136,7 @@ def apply_semantic(store, job, payload, parsed, artifact):
         raise ValueError("model output must account for every input exactly once")
     for result in parsed.results:
         original_row = store.db.execute("SELECT payload FROM items WHERE id=?", (result.input_id,)).fetchone()
-        original = json.loads(original_row[0]); base = adapt_item(original)
+        original = json.loads(original_row[0]); base = adapt_item(original, cached_settings(store, original["topic"]).taxonomy)
         source = supplied[result.input_id]
         records = []
         for ordinal, part in enumerate(result.parts):
@@ -265,7 +266,7 @@ def mark_semantic_failure(store, job, payload, artifact):
             continue
         if support_input(store, original) != source:
             continue
-        value = adapt_item(original)
+        value = adapt_item(original, cached_settings(store, original["topic"]).taxonomy)
         value.warnings.append("semantic_mapping_unresolved")
         value.processing.update({"method": "deterministic_fallback", "adapter_version": ADAPTER_VERSION,
             "input_digest": digest, "job_id": job["id"], "response_artifact": artifact,
@@ -326,7 +327,7 @@ def adapt_all(store, topics):
         table_version = links[did][0] if did in links else None
         if prior and prior["input_digest"] == digest and json.loads(prior["payload"]).get("adapter_version") == adapter and json.loads(prior["payload"]).get("table_version") == table_version:
             counts["cached"] += 1; continue
-        observation = adapt_item(original)
+        observation = adapt_item(original, cached_settings(store, original["topic"]).taxonomy)
         observation.processing.update({"input_digest": digest, "adapter_version": adapter})
         if did in links:
             source_row = context.get("row") or data.get("source_row", {}).get("classification_id")
@@ -462,7 +463,7 @@ def enqueue_semantic(store, inputs, model):
             state = "partial" if report["unprocessed"] else "succeeded"
             store.db.execute("UPDATE organized_jobs SET state=?,error=? WHERE id=?", (state, dumps(report["errors"]) if report["errors"] else None, jid))
     def submit(topic, source, batch):
-        payload = {"taxonomy": FACETS.get(topic, {"other": []}), "source_id": source, "inputs": batch}
+        payload = {"taxonomy": cached_settings(store, topic).taxonomy or {"other": []}, "source_id": source, "inputs": batch}
         jid = enqueue(store, topic, "semantic", payload, model)
         if jid not in cached_jobs:
             cached_jobs[jid] = dict(store.db.execute("SELECT * FROM organized_jobs WHERE id=?", (jid,)).fetchone())

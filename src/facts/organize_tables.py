@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 
 from .contracts import VERSION, TableMapping, ValueColumn
 from .core import dumps, ident
+from .topic_config import cached_settings
 from .organize_fields import categories, decimal_text, financial_basis, parse_date, plain, unit_scale
 
 MAPPER_VERSION = "tables-v4"
@@ -334,7 +335,7 @@ def normalize_table(store, manifest, mapping, digest, mapping_artifact=None):
                             "dataset_id": did, "metric": spec.metric, "basis": financial_basis(spec.basis), "original_basis": spec.basis,
                             "unit": spec.unit, "scale": spec.scale, "unit_evidence": spec.unit_evidence,
                             "dimensions": dims, "hierarchy": hierarchy, "row_role": "total" if re.search(r"\btotal\b", title, re.I) else "detail",
-                            "categories": categories("us-federal-spending", title+" "+" ".join(hierarchy)),
+                            "categories": categories(cached_settings(store, "us-federal-spending").taxonomy, title+" "+" ".join(hierarchy)),
                             "references": [refs], "values_artifact": str(final.relative_to(store.root)),
                             "dates": [], "warnings": [] if spec.unit else ["unknown_source_units"],
                             "processing": {"method": "dataset_mapping", "mapper_version": MAPPER_VERSION, "mapping_artifact": mapping_artifact}}

@@ -10,40 +10,6 @@ from decimal import Decimal, InvalidOperation
 from .contracts import Attribution, DateValue, EntityMention, Measurement, Observation
 from .core import ident
 
-FACETS = {
-    "trump-second-term": {
-        "crypto": ["crypto", "bitcoin", "stablecoin", "memecoin", "token"],
-        "world-liberty": ["world liberty", "world-liberty", "usd1"],
-        "trading": ["trading", "trades", "tariff", "futures", "options"],
-        "business-deals": ["investment", "real estate", "hotel", "merger", "deal"],
-        "access-payments": ["lobbying", "donor", "dinner", "sponsor", "fundrais"],
-        "contracts": ["contract", "procurement", "pentagon", "powerus"],
-        "regulatory-actions": ["regulator", "enforcement", "sec", "pardon", "lawsuit", "settlement"],
-        "disclosures": ["disclosure", "financial interest", "ownership", "ethics"],
-        "appointments": ["appointment", "appointed", "nominee", "adviser"],
-        "foreign-projects": ["foreign", "qatar", "saudi", "uae", "serbia", "albania", "oman"],
-        "other": [],
-    },
-    "us-federal-spending": {
-        "social-security": ["social security"], "medicare": ["medicare"],
-        "medicaid": ["medicaid"], "health": ["health"],
-        "defense": ["defense", "defence", "military", "pentagon"],
-        "interest": ["interest", "servicing the debt"],
-        "income-security": ["income security", "snap", "unemployment", "nutrition"],
-        "veterans": ["veteran"], "education": ["education", "student"],
-        "transport": ["transport", "highway", "airport", "infrastructure"],
-        "energy-environment": ["energy", "environment", "climate", "natural resources"],
-        "immigration": ["immigration", "detention", "border", "deportation"],
-        "foreign-aid": ["foreign aid", "foreign assistance", "international affairs"],
-        "agriculture": ["agriculture", "farm", "crop"],
-        "justice-government": ["justice", "prison", "court", "general government"],
-        "tax-expenditures": ["tax expenditure", "tax credit", "revenue loss"],
-        "doge": ["doge", "government efficiency"],
-        "waste-fraud": ["fraud", "improper payment", "waste"],
-        "taxpayer-costs": ["taxpayer", "golf", "air force one"],
-        "other": [],
-    },
-}
 
 
 def plain(value):
@@ -205,9 +171,10 @@ def parse_date(expression, role="unknown", input_path=""):
     return result
 
 
-def categories(topic, text):
+def categories(taxonomy, text):
+    """Categories of a topic's taxonomy (``topic_config``: ordered {id: terms}) named in the text."""
     text = text.casefold()
-    found = [key for key, words in FACETS.get(topic, {}).items() if words and any(re.search(r"(?<!\w)" + re.escape(w), text) for w in words)]
+    found = [key for key, words in (taxonomy or {}).items() if words and any(re.search(r"(?<!\w)" + re.escape(w), text) for w in words)]
     return found or ["other"]
 
 
@@ -222,7 +189,7 @@ def pointer(value, path):
     return value
 
 
-def adapt_item(item):
+def adapt_item(item, taxonomy=None):
     data = item.get("data") or {}
     origin = item.get("collection_metadata", {}).get("extraction_context", {})
     original_kind = item.get("collection_metadata", {}).get("source_item_kind") or item["kind"]
@@ -309,7 +276,7 @@ def adapt_item(item):
             result.measurements.append(measurement(m, metric="reported amount", input_path=f"/data/amounts/{i}"))
     if data.get("attributed_author"):
         result.attribution.append(Attribution(name=str(data["attributed_author"]), role="reported_by", input_path="/data/attributed_author"))
-    result.categories = categories(item["topic"], " ".join([title, result.detail, *result.original_tags]))
+    result.categories = categories(taxonomy, " ".join([title, result.detail, *result.original_tags]))
     result.warnings = [] if refs else ["missing_source_reference"]
     # Legacy Treasury measurements were multiplied by 1M. Rebuild from the retained raw field.
     if origin.get("type") == "dataset_row" and data.get("source_row", {}).get("current_fytd_net_outly_amt") is not None:

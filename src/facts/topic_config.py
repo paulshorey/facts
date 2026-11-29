@@ -1,0 +1,140 @@
+"""Per-topic collection settings, read from a topic definition's ``collection`` block.
+
+``collection`` configures the collector's own stages (link following, grouping,
+categories). It is never sent to a model and is not part of extraction job identity:
+``core.extraction_context`` strips it. Topics without a block get the generic defaults.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# Grammatical and reporting words that never distinguish one occurrence from another.
+GENERIC_STOPWORDS = frozenset("the a an and or of for to in on by with at from as is was were are be has have had that this it its his her their said says reported report according".split())
+# Prefixes of verbs/nouns naming what happened; two titles naming different ones are
+# not the same occurrence.
+GENERIC_ACTIONS = ("announc", "approv", "reject", "deni", "propos", "publish", "releas", "award", "adopt",
+                   "increas", "decreas", "invest", "contract", "purchas", "acqui", "sold", "appoint",
+                   "lawsuit", "settlement", "payment")
+# Domain suffixes whose linked pages are followed for any topic: public agencies,
+# universities and intergovernmental bodies.
+GENERIC_LINK_HOSTS = ("gov", "edu", "mil", "int")
+GENERIC_LINK_EXTENSIONS = (".pdf", ".xlsx", ".csv", ".json")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Discovery(_Strict):
+    # Domain suffixes ("gao.gov" covers www.gao.gov; "gov" covers every .gov host).
+    # When given, the list replaces the generic one.
+    link_hosts: list[str] | None = None
+    link_extensions: list[str] | None = None
+
+
+class Grouping(_Strict):
+    # Words so common in this topic's titles that sharing them says nothing; added to
+    # the generic stopwords.
+    stopwords: list[str] = Field(default_factory=list)
+    # Action prefixes for this topic; when given, the list replaces the generic one.
+    actions: list[str] | None = None
+
+
+class Category(_Strict):
+    id: str
+    terms: list[str] = Field(default_factory=list)
+
+
+class Collection(_Strict):
+    discovery: Discovery = Field(default_factory=Discovery)
+    grouping: Grouping = Field(default_factory=Grouping)
+    # Ordered: an observation's categories are listed in this order.
+    categories: list[Category] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class GroupingRules:
+    stopwords: frozenset
+    actions: tuple
+
+
+@dataclass(frozen=True)
+class TopicSettings:
+    slug: str
+    date_to: str | None
+    link_hosts: tuple
+    link_extensions: tuple
+    grouping: GroupingRules
+    taxonomy: dict
+
+    def follows(self, url):
+        """Whether a linked URL is worth queueing as a source for this topic."""
+        from urllib.parse import urlsplit
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        if any(host == suffix or host.endswith("." + suffix) for suffix in self.link_hosts):
+            return True
+        return parts.path.lower().endswith(self.link_extensions) or url.lower().endswith(self.link_extensions)
+
+
+GENERIC_GROUPING = GroupingRules(GENERIC_STOPWORDS, GENERIC_ACTIONS)
+
+
+def resolve(definition):
+    """Effective settings for one topic definition (a parsed topic file or stored payload)."""
+    config = Collection.model_validate(definition.get("collection") or {})
+    hosts = GENERIC_LINK_HOSTS if config.discovery.link_hosts is None else config.discovery.link_hosts
+    extensions = GENERIC_LINK_EXTENSIONS if config.discovery.link_extensions is None else config.discovery.link_extensions
+    actions = GENERIC_ACTIONS if config.grouping.actions is None else config.grouping.actions
+    return TopicSettings(
+        slug=definition.get("slug", ""), date_to=definition.get("date_to"),
+        link_hosts=tuple(h.lower().strip(".") for h in hosts if h.strip(".")),
+        link_extensions=tuple(e.lower() for e in extensions),
+        grouping=GroupingRules(GENERIC_STOPWORDS | {w.casefold() for w in config.grouping.stopwords}, tuple(actions)),
+        taxonomy={c.id: list(c.terms) for c in config.categories})
+
+
+def definition(store, slug):
+    """A topic's definition: its file under ``topics/`` when present, else the stored payload.
+
+    The file is authoritative so settings always match the checked-out definitions, even
+    before a collector command has reloaded them into the catalog. Reads only.
+    """
+    folder = Path(store.root) / "topics"
+    direct = folder / f"{slug}.json"
+    for path in ([direct] if direct.exists() else []) + sorted(folder.glob("*.json")):
+        try:
+            value = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(value, dict) and value.get("slug") == slug:
+            return value
+    row = store.db.execute("SELECT payload FROM topics WHERE id=?", (slug,)).fetchone()
+    return json.loads(row[0]) if row else {"slug": slug}
+
+
+def settings(store, slug):
+    return resolve(definition(store, slug))
+
+
+def cached_settings(store, slug):
+    """Settings resolved once per store object (one organization run)."""
+    cache = vars(store).get("_topic_settings")
+    if cache is None:
+        cache = vars(store)["_topic_settings"] = SettingsCache(store)
+    return cache[slug]
+
+
+class SettingsCache(dict):
+    """``cache[slug]`` resolves a topic's settings once per run."""
+    def __init__(self, store):
+        super().__init__()
+        self.store = store
+
+    def __missing__(self, slug):
+        self[slug] = value = settings(self.store, slug)
+        return value

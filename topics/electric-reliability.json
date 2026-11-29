@@ -8,6 +8,26 @@
   "languages": [
     "en"
   ],
+  "collection": {
+    "discovery": {
+      "link_hosts": ["gov", "edu", "nerc.com", "eei.org", "publicpower.org", "electric.coop", "lbl.gov", "ieee.org", "pjm.com", "ercot.com", "caiso.com", "misoenergy.org", "iso-ne.com", "nyiso.com", "spp.org"]
+    },
+    "grouping": {
+      "stopwords": ["electric", "electricity", "power", "utility", "utilities", "customer", "customers", "reliability", "service", "outage", "outages", "average", "annual", "year"],
+      "actions": ["interrupt", "restor", "increas", "decreas", "improv", "worsen", "exclud", "includ", "revis", "publish", "releas", "rank"]
+    },
+    "categories": [
+      {"id": "duration", "terms": ["saidi", "caidi", "duration", "minutes", "hours", "restoration"]},
+      {"id": "frequency", "terms": ["saifi", "maifi", "frequency", "interruptions per"]},
+      {"id": "major-events", "terms": ["major event", "storm", "hurricane", "wildfire", "winter storm", "heat wave", "extreme weather"]},
+      {"id": "definitions-methods", "terms": ["ieee 1366", "beta method", "definition", "methodolog", "threshold", "momentary", "sustained"]},
+      {"id": "geography", "terms": ["state", "county", "region", "rural", "urban", "territory"]},
+      {"id": "utility-type", "terms": ["investor-owned", "cooperative", "municipal", "public power"]},
+      {"id": "causes", "terms": ["vegetation", "equipment failure", "wildlife", "loss of supply", "transmission", "distribution"]},
+      {"id": "bulk-power", "terms": ["nerc", "ferc", "load shed", "rolling blackout", "reserve margin", "resource adequacy"]},
+      {"id": "other", "terms": []}
+    ]
+  },
   "searches": [
     {
       "family": "primary-series",

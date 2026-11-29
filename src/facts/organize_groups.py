@@ -11,17 +11,17 @@ from .contracts import VERSION
 from .core import dumps, ident
 from .organize_llm import enqueue, run_jobs
 from .organize_store import name_key
+from .topic_config import GENERIC_GROUPING, SettingsCache
 
-STOP = set("the a an and or of for to in on by with at from as is was were are be has have had that this it its his her their said says reported report according trump donald president family us federal government million billion dollars".split())
-ACTIONS = ["invest", "contract", "pardon", "lawsuit", "settlement", "deni", "purchas", "tariff", "announce", "dinner", "donat", "loan", "disclos", "appoint", "payment", "trade", "fundrais", "sold", "acqui"]
-
-
-def tokens(record):
-    return set(re.findall(r"\w+", record.get("title", "").casefold()))-STOP
+def tokens(record, rules=GENERIC_GROUPING):
+    return set(re.findall(r"\w+", record.get("title", "").casefold()))-rules.stopwords
 
 
-def compatible(a, b):
-    """Reject different occurrences mechanically before interpreting similarity."""
+def compatible(a, b, rules=GENERIC_GROUPING):
+    """Reject different occurrences mechanically before interpreting similarity.
+
+    ``rules`` are the topic's grouping stopwords and action prefixes (``topic_config``).
+    """
     ea = {e.get("entity_id") or name_key(e["name"]) for e in a.get("entities", [])}
     eb = {e.get("entity_id") or name_key(e["name"]) for e in b.get("entities", [])}
     if ea and eb and not ea.intersection(eb):
@@ -31,11 +31,11 @@ def compatible(a, b):
     da, db = dates(a), dates(b)
     if da and db and not any(x["start"] <= y["end"] and y["start"] <= x["end"] for x in da for y in db):
         return False
-    ta, tb = tokens(a), tokens(b)
+    ta, tb = tokens(a, rules), tokens(b, rules)
     if len(ta.intersection(tb)) < 2:
         return False
-    aa = {word for word in ACTIONS if any(t.startswith(word) for t in ta)}
-    ab = {word for word in ACTIONS if any(t.startswith(word) for t in tb)}
+    aa = {word for word in rules.actions if any(t.startswith(word) for t in ta)}
+    ab = {word for word in rules.actions if any(t.startswith(word) for t in tb)}
     if aa and ab and not aa.intersection(ab):
         return False
     return len(ta.intersection(tb))/max(1, min(len(ta), len(tb))) >= 0.45
@@ -45,7 +45,7 @@ def brief(value):
     return {k: value.get(k) for k in ["id", "title", "kind", "subtype", "dates", "entities"]} | {"detail": value.get("detail", "")[:2000], "version": value["processing"]["version"]}
 
 
-def apply_decisions(store, job, payload, parsed, artifact):
+def apply_decisions(store, job, payload, parsed, artifact, rules=GENERIC_GROUPING):
     entries = {e["id"]: e for e in payload["entries"]}
     counts = Counter(r.input_id for r in parsed.results)
     for result in parsed.results:
@@ -58,7 +58,7 @@ def apply_decisions(store, job, payload, parsed, artifact):
         if candidate is None:
             continue
         relation = result.relation
-        if result.relation == "same_occurrence" and not compatible(entry, candidate):
+        if result.relation == "same_occurrence" and not compatible(entry, candidate, rules):
             relation = "related_subject"
         store.db.execute("INSERT OR REPLACE INTO organized_relations VALUES (?,?,?,?,?,?)", (entry["id"], entry["version"], candidate["id"], candidate["version"], relation, dumps({"method": "structured_llm", "job_id": job["id"], "response_artifact": artifact, "applied_input_artifact": store.put(payload), "requested_relation": result.relation, "applied_relation": relation})))
 
@@ -73,6 +73,7 @@ def build_groups(store, topics, inputs, budget, model, workers, use_llm):
     # Also safe when an older running organizer imports this stage after upgrade.
     store.db.execute("CREATE TABLE IF NOT EXISTS organized_group_history (id TEXT NOT NULL,version TEXT NOT NULL,topic TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(id,version))")
     selected = {p["id"] for p in inputs}
+    rules = SettingsCache(store)  # per-topic grouping stopwords and actions
     observations = {}
     for row in store.db.execute("SELECT payload FROM organized_records WHERE active=1 AND record_type='observation' AND content_role='substantive' ORDER BY id"):
         value = json.loads(row[0])
@@ -90,12 +91,12 @@ def build_groups(store, topics, inputs, budget, model, workers, use_llm):
         exact[key] = iid
         if not selected.intersection(value.get("input_ids", [])):
             continue
-        terms = sorted(tokens(value), key=lambda x: (-len(x), x))[:9]
+        terms = sorted(tokens(value, rules[value["topic"]].grouping), key=lambda x: (-len(x), x))[:9]
         if len(terms) < 2:
             continue
         expression = " OR ".join('"'+word+'"' for word in terms)
         matches = store.db.execute("SELECT record_id FROM organized_search WHERE organized_search MATCH ? AND topic=? ORDER BY rank LIMIT 30", (expression, value["topic"])).fetchall()
-        candidates = [observations[r[0]] for r in matches if r[0] in observations and r[0] < iid and compatible(value, observations[r[0]])][:5]
+        candidates = [observations[r[0]] for r in matches if r[0] in observations and r[0] < iid and compatible(value, observations[r[0]], rules[value["topic"]].grouping)][:5]
         if candidates:
             entries[value["topic"]].append({**brief(value), "candidates": [brief(c) for c in candidates]})
     ids = set()
@@ -135,7 +136,7 @@ def build_groups(store, topics, inputs, budget, model, workers, use_llm):
             parsed = GroupBatch.model_validate_json(raw["raw"]["choices"][0]["message"]["content"])
             # Processing-version changes alone do not invalidate a semantic
             # match. Apply the cached choice to the current compatible versions.
-            apply_decisions(store, previous, payload, parsed, previous["response_artifact"])
+            apply_decisions(store, previous, payload, parsed, previous["response_artifact"], rules[topic].grouping)
     if use_llm:
         for topic, values in entries.items():
             batch, length = [], 0
@@ -147,7 +148,7 @@ def build_groups(store, topics, inputs, budget, model, workers, use_llm):
             if batch:
                 submit_grouping(topic, batch)
         store.db.commit()
-        result = run_jobs(store, topics, "grouping", budget, lambda j, p, r, a: apply_decisions(store, j, p, r, a), workers, ids)
+        result = run_jobs(store, topics, "grouping", budget, lambda j, p, r, a: apply_decisions(store, j, p, r, a, rules[j["topic"]].grouping), workers, ids)
     else:
         result = {"state": "deterministic_only"}
     # Rebuild derived memberships from the current record versions and reusable
@@ -173,7 +174,7 @@ def build_groups(store, topics, inputs, budget, model, workers, use_llm):
             # unite occurrences with incompatible dates/actions.
             exact_match = json.loads(row["payload"]).get("method") == "identical_description"
             can_join = (exact_identity(observations[ra]) == exact_identity(observations[rb])
-                        if exact_match else compatible(observations[ra], observations[rb]))
+                        if exact_match else compatible(observations[ra], observations[rb], rules[observations[ra]["topic"]].grouping))
             if ra != rb and can_join:
                 roots[max(ra, rb)] = min(ra, rb)
         else:
