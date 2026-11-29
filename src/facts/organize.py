@@ -500,6 +500,8 @@ def organize(root=ROOT, topic="all", *, dry_run=False, pilot=False, maximum=10, 
     topics = [r[0] for r in store.db.execute("SELECT id FROM topics ORDER BY id") if topic == "all" or r[0] == topic]
     if not topics:
         raise ValueError("Unknown topic")
+    for slug in topics:  # surface invalid topic settings before any job is created or paid for
+        cached_settings(store, slug)
     budget = Budget(0 if cached_only else maximum, cached_only=cached_only)
     run_id = ident("organize-run", now(), topics, pilot)
     run = {"id": run_id, "started": now(), "topics": topics, "pilot": pilot, "schema_version": VERSION,

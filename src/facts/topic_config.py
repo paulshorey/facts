@@ -138,6 +138,8 @@ def definition(store, slug):
             if path == direct:
                 raise ValueError(f"cannot read topic definition {path}: {error}") from error
             continue
+        if path == direct and not (isinstance(value, dict) and value.get("slug")):
+            raise ValueError(f"topic definition {path} must be an object with a slug")
         if isinstance(value, dict) and value.get("slug") == slug:
             return value
     row = store.db.execute("SELECT payload FROM topics WHERE id=?", (slug,)).fetchone()

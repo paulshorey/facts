@@ -101,8 +101,10 @@ def test_an_unreadable_topic_file_is_an_error_not_a_fallback(tmp_path):
     (tmp_path / "topics").mkdir()
     (tmp_path / "topics/t.json").write_text('{"slug": "t",}')
     (tmp_path / "topics/zz-other.json").write_text("not json")
-    with pytest.raises(ValueError, match="t.json"):
-        topic_config.settings(store, "t")
+    for broken in ('{"slug": "t",}', "null", "[]", '{"title": "no slug"}'):
+        (tmp_path / "topics/t.json").write_text(broken)
+        with pytest.raises(ValueError, match="t.json"):
+            topic_config.settings(store, "t")
     (tmp_path / "topics/t.json").unlink()
     assert topic_config.settings(store, "t").link_hosts == ("stored.example",)
 
@@ -191,3 +193,15 @@ def test_followup_objective_uses_the_topic_cutoff(tmp_path):
     # Unchanged text keeps the IDs of follow-up searches promoted before this setting existed.
     legacy = {'family': 'followup', 'objective': 'Collect concrete original sources, itemized examples and datasets for trump-second-term: named report. Evidence cutoff 2026-10-16.', 'search_queries': ['named report']}
     assert store.db.execute("SELECT id FROM searches WHERE topic='trump-second-term'").fetchone()[0] == core.ident('search', 'trump-second-term', legacy)
+
+
+def test_organize_rejects_invalid_settings_before_any_work(tmp_path):
+    from facts import organize
+    (tmp_path / "topics").mkdir()
+    (tmp_path / "topics/t.json").write_text(json.dumps({"slug": "t", "collection": {"categories": [{"id": "duration", "terms": ["saidi"]}]}}))
+    store = core.Store(tmp_path)
+    store.db.execute("INSERT INTO topics VALUES ('t',?)", (core.dumps({"slug": "t"}),))
+    store.db.commit(); store.db.close()
+    with pytest.raises(ValueError, match="other"):
+        organize.organize(tmp_path, "t", use_llm=False)
+    assert not (tmp_path / "storage/backups").exists()
