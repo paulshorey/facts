@@ -130,7 +130,10 @@ def test_opening_records_the_window_and_queues_runs_without_touching_earlier_sea
     with pytest.raises(ValueError, match="2 pending search runs"):
         refresh.open_edition(store, "topic", "2026-11-25")
     assert counts(store)["editions"] == 1
+    preview = refresh.plan(store, "topic", "2026-11-25", check_extraction=False)
+    assert preview["ready_to_open"] is False and preview["pending_runs_in_open_edition"] == 2
     store.db.execute("UPDATE search_runs SET state='succeeded'")
+    assert refresh.plan(store, "topic", "2026-11-25", check_extraction=False)["ready_to_open"] is True
     opened(store, "2026-11-25")
     assert core.queue_extraction(store, "topic") == 0
     write_topic(store.root, date_to=NEW)

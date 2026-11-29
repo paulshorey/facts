@@ -205,6 +205,7 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
         date_to, since = current["date_to"], current["previous_date_to"]
     else:
         since = previous_cutoff(db, topic, date_to, definition)
+    unsent = len(pending_runs(db, topic)[1]) if known and not current else 0  # `open_edition` refuses while these remain
     searches = search_plan(db, topic, definition, current and current["id"])
     refetch = refetch_plan(db, topic, topic_config.resolve(definition).refetch, date_to, current and current["opened"])
     report = {
@@ -212,7 +213,8 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
         "edition": {"id": current["id"] if current else None, "opened": current["opened"] if current else None,
                     "date_from": definition.get("date_from"), "date_to": date_to, "previous_date_to": since},
         "topic_file_date_to": definition.get("date_to"),
-        "ready_to_open": current is known[-1] if current else definition.get("date_to") == date_to,
+        "ready_to_open": current is known[-1] if current else definition.get("date_to") == date_to and not unsent,
+        "pending_runs_in_open_edition": unsent,
         "searches": {"to_run": len(searches["to_run"]), "after_date": since,
                      "families": [query["family"] for _, query in searches["to_run"]],
                      **{k: v for k, v in searches.items() if k != "to_run"}},

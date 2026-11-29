@@ -263,18 +263,20 @@ and would run from scratch under `facts search`.
 `search_runs` per edition, holding the request actually sent; its `searches` row
 is not modified. The request is the search's `objective` with the cutoff sentence
 replaced by the window, its `search_queries`, and
-`advanced_settings.source_policy.after_date` set to the previous cutoff. Parallel's
-Search API (`POST /v1/search`, checked November 28, 2026) filters publication date
-only from a start date and has no end date, so the end of the window is stated in
-the objective and each result's `publish_date` is saved. A source saved earlier
-keeps its row, title and publication date included; the result as reported is in
-its excerpt capture and headline. A result identical to one the topic already
-saved (URL, title, publication date and excerpts) adds neither a capture nor a
-second headline. A failed run is retried by later `--search` calls, three times at
-most. `--search` sends only the open edition's runs, so `--open` refuses a later
-cutoff while the open edition still has runs to send; a run that failed three
-times no longer holds it back. Searches that have never run (state `queued`/`failed`) belong
-to `facts search`, and follow-up searches are not run again by an edition.
+`advanced_settings.source_policy.after_date` set to the previous cutoff.
+Parallel's Search API (`POST /v1/search`, checked November 28, 2026) filters
+publication date only from a start date and has no end date, so the end of the
+window is stated in the objective and each result's `publish_date` is saved. A
+source saved earlier keeps its row, title and publication date included; the
+result as reported is in its excerpt capture and headline. A result identical to
+one the topic already saved (URL, title, publication date and excerpts) adds
+neither a capture nor a second headline. A failed run is retried by later
+`--search` calls, three times at most. `--search` sends only the open edition's
+runs, so `--open` refuses a later cutoff while the open edition still has runs to
+send; a run that failed three times no longer holds it back. The preview reports
+this as `pending_runs_in_open_edition` and `ready_to_open: false`. Searches that
+have never run (state `queued`/`failed`) belong to `facts search`, and follow-up
+searches are not run again by an edition.
 
 **Re-fetch.** `capture --refetch` selects sources whose latest readable direct
 capture was acquired on or before the cutoff date and that are marked as pages
