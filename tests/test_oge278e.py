@@ -316,6 +316,11 @@ def test_page_naming_another_filer_stops_collection(tmp_path):
     assert oge278e.parse_filing(filing(page_filer={4: ""}))["problems"] == []
 
 
+def test_lone_entry_outside_the_first_column_is_not_a_placeholder():
+    parsed = oge278e.parse_filing(filing({(8, None): [["1.", "", "N/A"]]}))
+    assert parsed["rows_placeholder"] == 2 and parsed["unresolved_reasons"] == {"missing amount": 1, "missing creditor": 1}
+
+
 def test_label_outside_a_sectioned_part_is_unresolved():
     parsed = oge278e.parse_filing(filing({(8, None): [["", "Axos Bank"]]}))
     assert parsed["unresolved_reasons"] == {"no printed row number": 1}

@@ -367,7 +367,8 @@ def parse_filing(pdf, filer=FILER):
                     run.update(section=text, fresh=True)
                 continue
             blank = bool(texts[0]) and not filled and not extra
-            placeholder = bool(texts[0] and len(filled) == 1 and not extra
+            # Only the first text cell can state that a part reports nothing.
+            placeholder = bool(texts[0] and len(filled) == 1 and texts[1] and not extra
                                and (attachments or EMPTY_ENTRY.fullmatch(filled[0])))
             reasons = (["no printed row number"] if not texts[0] else
                        [] if placeholder or blank else check_row(layout, row))
