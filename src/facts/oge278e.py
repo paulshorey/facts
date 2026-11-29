@@ -305,11 +305,13 @@ def parse_filing(pdf, filer=FILER):
                 # A page that names a form part or schedule must yield its table.
                 problems.append(f"PDF page {page['pdf_page']}: no table was read for "
                                 f"{page['schedule'] or 'Part ' + str(page['part'])}")
-            # A page that names a part, schedule or exhibit belongs to that, not to what follows.
-            named = page["part"] is not None or page["schedule"] or page["attachment"]
-            untabulated_before = 0 if named else untabulated_before + 1
+            # A page that names a part, schedule or exhibit, or prints a page number of its own,
+            # belongs to that and not to the sequence that follows.
+            own = (page["part"] is not None or page["schedule"] or page["attachment"]
+                   or page["printed_page"] is not None)
+            untabulated_before = 0 if own else untabulated_before + 1
             continue
-        # How many pages that name no part or attachment come directly before this one.
+        # How many unnamed, unnumbered pages come directly before this one.
         leading, untabulated_before = untabulated_before, 0
         number_ = page["pdf_page"]
         header = page["header"]
@@ -333,8 +335,8 @@ def parse_filing(pdf, filer=FILER):
         if page["printed_page"] is None:
             problems.append(f"PDF page {number_}: no printed page number")
         elif group["printed"] is None:
-            # A sequence opening on printed page N needs N-1 unnamed pages directly before it;
-            # pages of the form, a schedule or an exhibit cannot stand in for its own missing pages.
+            # A sequence opening on printed page N needs N-1 unnamed, unnumbered pages directly before
+            # it; pages of the form, a schedule or anything else cannot stand in for its missing pages.
             # More than N-1 is unnumbered material in front, such as a mirror's cover page.
             if page["printed_page"] < 1 or page["printed_page"] - 1 > leading:
                 problems.append(f"PDF page {number_}: printed page {page['printed_page']} does not start a sequence")
