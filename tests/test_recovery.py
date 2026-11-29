@@ -1,4 +1,5 @@
 import hashlib
+import sqlite3
 import subprocess
 import sys
 
@@ -29,6 +30,8 @@ def test_existing_manifests_survive_future_writer_inventory(saved,monkeypatch):
     root,bundle,snapshot=saved
     v1=handoff.load_manifest(bundle,snapshot);v1['schema_version']='handoff.v1';v1.pop('original_table_inventory')
     v1.pop('unused',None);v1['original_tables'].pop('attempts')
+    # Published v1 snapshots predate the optional job-identity tables.
+    for table in handoff.OPTIONAL_TABLES:v1['original_tables'].pop(table)
     legacy=publish(bundle,v1)
     monkeypatch.setattr(handoff,'PRESERVED_TABLES',(*handoff.PRESERVED_TABLES,'future_original'))
     assert handoff.verify(bundle,legacy)['integrity']=='ok'
@@ -158,3 +161,41 @@ def test_remote_verify_cannot_silently_verify_only_local_bundle(monkeypatch):
     monkeypatch.setattr('sys.argv',['facts-handoff','verify','--remote','--snapshot','a'*64])
     with pytest.raises(SystemExit) as error:handoff.main()
     assert error.value.code==2
+
+
+def identity_rows(root):
+    store=Store(root)
+    store.db.execute("INSERT INTO sources VALUES ('source','https://example.com/a',NULL,NULL,'2026-11-28')")
+    store.db.execute("INSERT INTO captures VALUES ('capture','source','direct_http','a','t',200,'ok','2026-11-28','{}')")
+    store.db.execute("INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version) VALUES ('extract-job','topic','capture',0,'t','v1')")
+    store.db.execute("INSERT INTO extraction_identities VALUES ('extract-job','topic','capture',0,'t','v1','model','digest','queued')")
+    store.db.execute("""INSERT INTO extraction_contexts VALUES ('digest','topic','{"title":"Topic"}','2026-11-28')""")
+    store.db.commit();store.db.close()
+
+
+def test_job_identity_tables_are_fingerprinted_when_the_catalog_has_them(saved,tmp_path):
+    root,bundle,before=saved
+    for path in ['a','t']:
+        target=root/path;target.write_text('artifact')
+    identity_rows(root)
+    snapshot=handoff.backup(root,bundle)['snapshot'];manifest=handoff.load_manifest(bundle,snapshot)
+    assert manifest['original_tables']['extraction_identities']['count']==1
+    assert manifest['original_tables']['extraction_contexts']['count']==1
+    assert manifest['original_table_inventory'][-2:]==['extraction_identities','extraction_contexts']
+    assert handoff.verify(bundle,snapshot)['integrity']=='ok' and handoff.verify(bundle,before)['integrity']=='ok'
+    # A changed identity no longer matches the fingerprint its manifest recorded.
+    catalog=next(f for f in manifest['files'] if f['path']=='storage/catalog.sqlite')
+    with sqlite3.connect(DirectoryStore(bundle).path(handoff.object_key(catalog['sha256']))) as database:
+        with sqlite3.connect(':memory:') as copy:
+            database.backup(copy);copy.execute("UPDATE extraction_identities SET model='other'")
+            assert handoff.catalog_fingerprint(copy,manifest['original_tables'])!=manifest['original_tables']
+
+
+def test_catalogs_that_predate_job_identity_tables_still_back_up_and_verify(saved):
+    root,bundle,_=saved
+    with sqlite3.connect(root/'storage/catalog.sqlite') as database:
+        database.execute('DROP TABLE extraction_identities');database.execute('DROP TABLE extraction_contexts')
+    database.close()
+    snapshot=handoff.backup(root,bundle)['snapshot']
+    assert 'extraction_identities' not in handoff.load_manifest(bundle,snapshot)['original_tables']
+    assert handoff.verify(bundle,snapshot)['integrity']=='ok'

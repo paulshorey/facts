@@ -21,6 +21,9 @@ from .runtime import exclusive_writer, writer_lock
 
 VERSION = 'handoff.v2'
 PRESERVED_TABLES = ('topics', 'searches', 'sources', 'topic_sources', 'captures', 'items', 'datasets', 'extraction_jobs', 'followups', 'attempts')
+# Original tables newer collectors add. A catalog that predates them is still complete,
+# so they are fingerprinted when present and never required of a published snapshot.
+OPTIONAL_TABLES = ('extraction_identities', 'extraction_contexts')
 # Frozen contracts for published v1 snapshots, independent of future writer tables.
 V1_REQUIRED = frozenset(('topics', 'searches', 'sources', 'topic_sources', 'captures', 'items', 'datasets', 'extraction_jobs', 'followups'))
 V1_ALLOWED = V1_REQUIRED | {'attempts'}
@@ -48,9 +51,14 @@ def journal(path, value):
             temp.unlink(missing_ok=True)
 
 
+def preserved_tables(database):
+    present = {r[0] for r in database.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return (*PRESERVED_TABLES, *[table for table in OPTIONAL_TABLES if table in present])
+
+
 def catalog_fingerprint(database, tables=None):
     result = {}
-    if tables is None: tables = PRESERVED_TABLES
+    if tables is None: tables = preserved_tables(database)
     for table in tables:
         if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', table):
             raise FactsError('Invalid original catalog table')
