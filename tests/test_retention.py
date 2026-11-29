@@ -213,6 +213,11 @@ def test_report_mode_failures_write_no_diagnostics_and_interrupted_folders_are_o
     organized = root/'exports/topic/organized-v1'
     (organized/'.prune-snapshot_old').mkdir(); (organized/'.prune-snapshot_old'/'rows').write_text('half removed')
     assert prune(root)['organized_exports']['interrupted_prune_folders'] == 1
+    # A leftover that would collide with this run's staging name keeps that export.
+    (organized/'.prune-snapshot_aa').mkdir()
+    rows = {r['snapshot']: r for r in prune(root)['organized_exports']['topics'][0]['snapshots']}
+    assert 'interrupted prune' in rows['snapshot_aa']['kept_because'][0]
+    (organized/'.prune-snapshot_aa').rmdir()
     assert prune(root, apply=True)['organized_exports']['interrupted_prune_folders'] == 1
     assert sorted(p.name for p in organized.iterdir()) == ['.prune-snapshot_old', 'latest.json', 'snapshot_bb']
     (bundle/'latest.json').write_text('not json')
@@ -229,9 +234,11 @@ def test_nested_files_in_the_pool_and_unreadable_receipts_are_not_pruned(history
     prune(root, apply=True)
     assert (nested/'other.json').exists()
     # A receipts folder that cannot be listed must stop the run rather than read as empty.
-    (bundle/'receipts').chmod(0); manifests = sorted(p.name for p in (bundle/'manifests').iterdir())
-    try:
-        with pytest.raises(ProjectError, match='could not be read'): prune(root, keep_last=1)
-        with pytest.raises(PermissionError): prune(root, apply=True)
-    finally: (bundle/'receipts').chmod(0o700)
+    manifests = sorted(p.name for p in (bundle/'manifests').iterdir())
+    for hidden in [bundle/'receipts', root/'storage/deliveries']:
+        hidden.chmod(0)
+        try:
+            with pytest.raises(ProjectError, match='could not be read'): prune(root, keep_last=1)
+            with pytest.raises(PermissionError): prune(root, apply=True)
+        finally: hidden.chmod(0o700)
     assert sorted(p.name for p in (bundle/'manifests').iterdir()) == manifests

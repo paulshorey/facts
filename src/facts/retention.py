@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 
 from .artifact_store import DirectoryStore, digest_file, verify_object
 from .core import ROOT, now
@@ -32,8 +33,13 @@ def _tree(folder):
 
 
 def _children(folder):
-    # iterdir raises where glob would hide an unreadable folder and so its receipts.
-    return sorted(folder.iterdir()) if folder.is_dir() else []
+    # Only a missing folder is empty: glob and is_dir would hide an unreadable one and so its receipts.
+    try: return sorted(folder.iterdir())
+    except FileNotFoundError: return []
+
+
+def _folder(path):
+    return stat.S_ISDIR(path.stat().st_mode)
 
 
 def _reasons(root, bundle, snapshots, keep_last, pinned):
@@ -53,9 +59,9 @@ def _reasons(root, bundle, snapshots, keep_last, pinned):
         mark(json.loads(latest.read_text()).get('snapshot'), 'named by latest.json', 'latest.json')
     for kind in ['receipts', 'repairs']:
         for folder in _children(bundle / kind):
-            if folder.is_dir() and any(folder.iterdir()):
+            if _folder(folder) and any(folder.iterdir()):
                 mark(folder.name, 'delivery receipt' if kind == 'receipts' else 'repair record', f'{kind}/{folder.name}')
-    for receipt in (path for target in _children(root / 'storage/deliveries/postgres') if target.is_dir()
+    for receipt in (path for target in _children(root / 'storage/deliveries/postgres') if _folder(target)
                     for path in _children(target) if path.suffix == '.json' and not path.name.startswith('.')):
         linked = json.loads(receipt.read_text()).get('artifact_manifest')
         if linked is not None:
@@ -149,6 +155,8 @@ def _export_plan(root, keep_exports, preserved):
         for folder in folders:
             name = folder.name; files = _tree(folder); size = _size(files)
             if (topic, name) in cited: reasons[name].append('referenced by the catalog')
+            if os.path.lexists(folder.with_name('.prune-' + name)):
+                reasons[name].append('an interrupted prune left .prune-' + name + '; resolve it first')
             if linked or folder.is_symlink() or any(path.is_symlink() or not (path.is_file() or path.is_dir()) for path in folder.rglob('*')):
                 reasons[name].append('reached through or holding a symlink or special file')
             present = {path.relative_to(folder).as_posix(): path for path in files}

@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .artifact_store import DirectoryStore, S3Store, digest_file, ensure_object, safe_path, verify_object
 from .core import ROOT, dumps, now
-from .errors import FactsError, failure_message
+from .errors import FactsError, failure_message, ProjectError
 from .runtime import exclusive_writer, writer_lock
 
 VERSION = 'handoff.v2'
@@ -402,6 +402,9 @@ def main():
                           else receive(bundle, args.snapshot, remote, args.workers, progress))
         print(json.dumps(result, indent=2))
     except Exception as error:
+        if args.command == 'prune' and not args.apply and not isinstance(error, ProjectError):
+            # The report promises no writes, so it saves no traceback file either.
+            raise SystemExit(f'Handoff failed: {type(error).__name__}') from None
         # Project-authored messages are shown; driver errors can carry credentials and are not.
         raise SystemExit(failure_message('Handoff', error, args.root, 'handoff-'+args.command)) from None
 
