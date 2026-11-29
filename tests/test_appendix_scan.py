@@ -51,7 +51,9 @@ def schedules_pdf(leading_pages=0, fault=None):
             cells(page, dx, y, values)
 
         for page, number in ((opening, "7"), (following, "8")):
-            if fault != "no_number" or page is opening:
+            if page is opening:
+                put(page, 544, 775, number, 8)     # a chapter opens on a page numbered at the foot
+            elif fault != "no_number":
                 put(page, 36, 42, number, 11)
             put(page, 84, 38, "Example Bureau—Continued", 6, "FixtureBold")
 
@@ -284,8 +286,23 @@ def test_page_without_a_number_in_the_chapter_leaves_its_schedules_unresolved(tm
     result = appendix.run_schedules(root, ["2-3"], collect=True)
     assert {(u["schedule"], u["printed_page"], u["status"]) for u in result["unresolved"]} == {
         (FINANCING, 7, "second copy unreadable"), (OBJECTS, 7, "second copy unreadable"),
-        ("Employment Summary", None, "missing from full volume"), (LOANS, None, "missing from full volume")}
+        ("Employment Summary", None, "missing from full volume"), (LOANS, None, "missing from full volume"),
+        # The full volume numbers that page, so its schedules there are listed from its side as well.
+        ("Employment Summary", 8, "missing from second copy"), (LOANS, 8, "missing from second copy")}
     assert not saved_items(root)
+
+
+def test_unnumbered_page_in_place_of_the_last_still_lists_its_schedules(tmp_path, monkeypatch):
+    # The page count matches and the stand-in has no number to compare, so the extent check passes.
+    with pymupdf.open(stream=without_page(schedules_pdf(), 1), filetype="pdf") as doc:
+        doc.new_page(width=612, height=792)
+        copy = doc.tobytes()
+    root = collector(tmp_path, save_chapter=False)
+    monkeypatch.setattr(appendix, "retrieve", lambda url: (copy, "", {"format": "pdf"}, 200))
+    result = appendix.run_schedules(root, ["2-3"], collect=True)
+    assert result["chapters"][0]["status"] == "compared"
+    assert {(u["schedule"], u["status"]) for u in result["unresolved"] if u["printed_page"] == 8} == {
+        ("Employment Summary", "missing from second copy"), (LOANS, "missing from second copy")}
 
 
 def test_second_copy_is_fetched_only_when_collecting(tmp_path, monkeypatch):
@@ -296,16 +313,59 @@ def test_second_copy_is_fetched_only_when_collecting(tmp_path, monkeypatch):
     monkeypatch.setattr(appendix, "retrieve", lambda url: (b"not a pdf", "", {"format": "html"}, 200))
     assert "did not return a PDF" in appendix.run_schedules(root, ["2-3"], collect=True)["chapters"][0]["status"]
     assert not saved_items(root)
-    monkeypatch.setattr(appendix, "retrieve", lambda url: (schedules_pdf(1), "", {"format": "pdf"}, 200))
+    monkeypatch.setattr(appendix, "retrieve", lambda url: (schedules_pdf(), "", {"format": "pdf"}, 200))
     result = appendix.run_schedules(root, ["2-3"], collect=True, account=SECOND)
     assert result["summary"]["cells"] == 15 and len(result["tables"]) == 3
-    assert {i["references"][1]["locator"]["pdf_page"] for i in saved_items(root).values()} == {2, 3}
+    assert {i["references"][1]["locator"]["pdf_page"] for i in saved_items(root).values()} == {1, 2}
     with pytest.raises(ValueError, match="Unknown Appendix chapter"):
         appendix.run_schedules(root, ["9-9"])
 
 
-@pytest.mark.skipif("FACTS_APPENDIX_ROOT" not in os.environ,
-                    reason="Set FACTS_APPENDIX_ROOT to a collector root holding the saved Appendix PDFs")
+def without_page(pdf, index):
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        doc.delete_page(index)
+        return doc.tobytes()
+
+
+@pytest.mark.parametrize("copy,reason", [
+    (lambda: without_page(schedules_pdf(), 1), "it has 1 pages; the full volume prints 2"),
+    (lambda: without_page(schedules_pdf(), 0), "does not start at a chapter opening"),
+    (lambda: schedules_pdf(1), "does not start at a chapter opening")])
+def test_chapter_copy_missing_a_page_saves_nothing(tmp_path, monkeypatch, copy, reason):
+    # Without its last page the copy would still agree on every schedule that starts on the first.
+    root = collector(tmp_path, save_chapter=False)
+    monkeypatch.setattr(appendix, "retrieve", lambda url: (copy(), "", {"format": "pdf"}, 200))
+    result = appendix.run_schedules(root, ["2-3"], collect=True)
+    status = result["chapters"][0]["status"]
+    assert status.startswith("second copy incomplete") and reason in status
+    assert result["summary"]["schedules"] == 0 and not saved_items(root)
+    with closing(sqlite3.connect(root / "storage/catalog.sqlite")) as db:
+        assert db.execute("SELECT count(*) FROM captures").fetchone()[0] == 1
+
+
+REAL_PDFS = pytest.mark.skipif("FACTS_APPENDIX_ROOT" not in os.environ,
+                               reason="Set FACTS_APPENDIX_ROOT to a collector root holding the saved Appendix PDFs")
+
+
+@REAL_PDFS
+def test_fixed_position_commands_add_nothing_after_a_chapter_collect(tmp_path):
+    """The order that once saved every reviewed cell twice, on copies of the real PDFs."""
+    live = Path(os.environ["FACTS_APPENDIX_ROOT"]).resolve()
+    with closing(sqlite3.connect((live / "storage/catalog.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        copies = [(url, appendix.saved_pdf(db, live, url)[2]) for url in (appendix.VOLUME, appendix.CHAPTER)]
+    store = Store(tmp_path)
+    with closing(store.db), store.db:
+        for url, pdf in copies:
+            store.capture(store.source(appendix.TOPIC, url), "direct_http", pdf, "", {})
+    assert appendix.run_schedules(tmp_path, ["2-3"], collect=True)["summary"]["cells_new"] == 4626
+    before = saved_items(tmp_path)
+    for options in ({}, {"neighboring": True}, {"house": True}, {"senate": True}):
+        appendix.run(tmp_path, collect=True, **options)
+    assert saved_items(tmp_path) == before
+    assert appendix.run_schedules(tmp_path, ["2-3"], collect=True)["summary"]["cells_new"] == 0
+
+
+@REAL_PDFS
 def test_general_scan_matches_reviewed_legislative_accounts():
     """Read-only regression against the hand-configured readers and the real PDFs."""
     root = Path(os.environ["FACTS_APPENDIX_ROOT"]).resolve()
