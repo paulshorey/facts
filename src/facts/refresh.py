@@ -205,7 +205,7 @@ def plan(reader, topic, date_to=None, limit=REFETCH_LIMIT, check_extraction=True
         date_to, since = current["date_to"], current["previous_date_to"]
     else:
         since = previous_cutoff(db, topic, date_to, definition)
-    unsent = len(pending_runs(db, topic)[1]) if known and not current else 0  # `open_edition` refuses while these remain
+    unsent = len(pending_runs(db, topic)[1]) if known else 0  # `open_edition` refuses a later cutoff while these remain
     searches = search_plan(db, topic, definition, current and current["id"])
     refetch = refetch_plan(db, topic, topic_config.resolve(definition).refetch, date_to, current and current["opened"])
     report = {
