@@ -162,6 +162,7 @@ def test_new_topics_have_their_own_categories():
     assert categories(water, "Average monthly water bill and shutoffs") == ["affordability"]
     care = topic_config.resolve(load("unpaid-care")).taxonomy
     assert "demographics" not in categories(care, "Caregivers reporting mental strain")
+    assert "demographics" not in categories(care, "Caregivers reported symptoms of mental strain")
     assert "demographics" in categories(care, "Men provided unpaid care") and "demographics" in categories(care, "Women provided unpaid care")
 
 
