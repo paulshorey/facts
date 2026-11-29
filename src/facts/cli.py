@@ -85,7 +85,35 @@ def main():
         return
     if args.command == "triage":
         return triage_command(args)
+    if args.command in {"status", "items", "sources"}:
+        return reader_command(args)
     return collector_command(args)
+
+
+def reader_command(args):
+    """Catalog reads: no writer lock, DDL or topic loading, so they work during a collection run."""
+    import sqlite3
+    from contextlib import closing
+    from . import triage
+    from .core import ROOT
+    try:
+        reader = triage.CatalogReader(ROOT)
+    except sqlite3.OperationalError:
+        raise SystemExit("No catalog under storage/; run `facts init` first") from None
+    with closing(reader.db):
+        if args.command == 'items':
+            where=[];params=[]
+            if args.topic!='all':where.append('topic=?');params.append(args.topic)
+            if args.kind:where.append('kind=?');params.append(args.kind)
+            if args.contains:where.append('payload LIKE ?');params.append('%'+args.contains+'%')
+            sql='SELECT payload FROM items'+(' WHERE '+' AND '.join(where) if where else '')+' ORDER BY rowid LIMIT ?'
+            checks = source_checks(reader.db, args.topic)
+            for raw, in reader.db.execute(sql, params+[args.limit or 20]):
+                print(json.dumps(observed_item(raw, checks), ensure_ascii=False))
+        elif args.command == 'sources':
+            sql='SELECT DISTINCT s.* FROM sources s JOIN topic_sources t ON t.source=s.id'+(' WHERE t.topic=?' if args.topic!='all' else '')+' ORDER BY s.rowid LIMIT ?'
+            for row in reader.db.execute(sql,([args.topic] if args.topic!='all' else [])+[args.limit or 20]):print(json.dumps(dict(row)))
+        else: print(json.dumps(status(reader), indent=2))
 
 
 def triage_command(args):
@@ -127,19 +155,7 @@ def collector_command(args):
     elif args.command == "repair-truncated": repair_truncated(store, args.topic)
     elif args.command == "export": export(store, args.topic)
     elif args.command == "import": import_packet(store, args.topic, args.file)
-    elif args.command == 'items':
-        where=[];params=[]
-        if args.topic!='all':where.append('topic=?');params.append(args.topic)
-        if args.kind:where.append('kind=?');params.append(args.kind)
-        if args.contains:where.append('payload LIKE ?');params.append('%'+args.contains+'%')
-        sql='SELECT payload FROM items'+(' WHERE '+' AND '.join(where) if where else '')+' ORDER BY rowid LIMIT ?'
-        checks = source_checks(store.db, args.topic)
-        for raw, in store.db.execute(sql, params+[args.limit or 20]):
-            print(json.dumps(observed_item(raw, checks), ensure_ascii=False))
-    elif args.command == 'sources':
-        sql='SELECT DISTINCT s.* FROM sources s JOIN topic_sources t ON t.source=s.id'+(' WHERE t.topic=?' if args.topic!='all' else '')+' ORDER BY s.rowid LIMIT ?'
-        for row in store.db.execute(sql,([args.topic] if args.topic!='all' else [])+[args.limit or 20]):print(json.dumps(dict(row)))
-    else: print(json.dumps(status(store), indent=2))
+    else: print(json.dumps(status(store), indent=2))  # init: report the catalog it just prepared
 
 
 if __name__ == "__main__":

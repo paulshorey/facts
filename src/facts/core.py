@@ -80,6 +80,13 @@ class Extraction(BaseModel):
     followup_queries: list[str] = Field(default_factory=list)
 
 
+def content_address(value, binary=False):
+    """Bytes and root-relative object path that ``Store.put`` uses, without writing."""
+    content = value if binary else (value if isinstance(value, str) else dumps(value)).encode()
+    digest = hashlib.sha256(content).hexdigest()
+    return content, str(Path("storage") / "objects" / digest[:2] / digest)
+
+
 class Store:
     def __init__(self, root=ROOT):
         self.root = Path(root)
@@ -120,15 +127,21 @@ class Store:
         CREATE TABLE IF NOT EXISTS attempts (
           id TEXT PRIMARY KEY, stage TEXT NOT NULL, target TEXT NOT NULL, started TEXT NOT NULL,
           outcome TEXT NOT NULL, artifact TEXT, metadata TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS extraction_identities (
+          job TEXT PRIMARY KEY REFERENCES extraction_jobs(id), topic TEXT NOT NULL, capture TEXT NOT NULL,
+          chunk INTEGER NOT NULL, text_artifact TEXT NOT NULL, prompt_version TEXT NOT NULL,
+          model TEXT NOT NULL, context_digest TEXT NOT NULL, basis TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS extraction_contexts (
+          digest TEXT PRIMARY KEY, topic TEXT NOT NULL, context TEXT NOT NULL, created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS extraction_identity_idx ON extraction_identities(topic,capture,chunk);
         CREATE INDEX IF NOT EXISTS source_topic_idx ON topic_sources(topic,source);
         CREATE INDEX IF NOT EXISTS items_topic_idx ON items(topic,kind);
         """)
         self.db.commit()
 
     def put(self, value, binary=False):
-        content = value if binary else (value if isinstance(value, str) else dumps(value)).encode()
-        digest = hashlib.sha256(content).hexdigest()
-        target = self.storage / "objects" / digest[:2] / digest
+        content, address = content_address(value, binary)
+        target = self.root / address
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
             with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
@@ -365,11 +378,54 @@ def chunks(text, size=14000):
         start = max(start+1, end-400)
 
 
-@exclusive_writer
-def queue_extraction(store, topic="all", level="best", max_chunks=0):
+# Topic fields that reach the prompt but do not invalidate completed work for a retained
+# chunk. ``date_to`` only ends the collection window: the prompt excludes pre-period
+# events, never later ones, so moving it re-extracts nothing already captured.
+IDENTITY_EXEMPT_FIELDS = ("date_to",)
+
+
+def extraction_context(topic):
+    """Topic fields sent with every extraction request. Search definitions are not."""
+    return {k: v for k, v in topic.items() if k != "searches"}
+
+
+def context_identity(topic):
+    """Digest and content of the request context that identifies a topic's extraction work."""
+    context = {k: v for k, v in extraction_context(topic).items() if k not in IDENTITY_EXEMPT_FIELDS}
+    return ident("extraction-context", context), context
+
+
+def known_extractions(db, topic, digest):
+    """Identity keys of a topic's top-level jobs, and legacy jobs that have none stored.
+
+    Jobs queued before identities were stored hashed the whole topic file into their ID,
+    which cannot be recomputed once the file changes. They are recognized by their own
+    row (capture, chunk, chunk text, prompt version), the model that last reserved them
+    (else the current one) and the context current at adoption.
+    """
+    stored = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extraction_identities'").fetchone()
+    keys = {tuple(r) for r in db.execute("SELECT capture,chunk,text_artifact,prompt_version,model,context_digest FROM extraction_identities WHERE topic=?", (topic,))} if stored else set()
+    rows = db.execute("SELECT id,capture,chunk,text_artifact,prompt_version FROM extraction_jobs j WHERE topic=? AND substr(id,1,13)!='extract-part_'"
+                      + (" AND NOT EXISTS (SELECT 1 FROM extraction_identities i WHERE i.job=j.id)" if stored else ""), (topic,)).fetchall()
+    models = {}
+    if rows:
+        for target, metadata in db.execute("SELECT target,metadata FROM attempts WHERE stage='normalize_reservation' ORDER BY started"):
+            models[target] = json.loads(metadata).get("model")
+    legacy = [(r[0], topic, r[1], r[2], r[3], r[4], models.get(r[0]) or MODEL, digest) for r in rows]
+    keys.update(row[2:] for row in legacy)
+    return keys, legacy
+
+
+def plan_extraction(store, topic="all", level="best", max_chunks=0):
+    """Yield every chunk a queue run considers, marking those no existing job covers.
+
+    Reads only: ``store`` needs ``db`` and ``read`` (a ``triage.CatalogReader`` works).
+    """
     topics = store.db.execute("SELECT * FROM topics" + (" WHERE id=?" if topic != "all" else ""), (() if topic == "all" else (topic,))).fetchall()
-    count = 0
     for t in topics:
+        digest, context = context_identity(json.loads(t["payload"]))
+        keys, legacy = known_extractions(store.db, t["id"], digest)
+        yield {"topic": t["id"], "context_digest": digest, "context": context, "legacy": legacy}
         sources = store.db.execute("SELECT DISTINCT source FROM topic_sources WHERE topic=?", (t["id"],)).fetchall()
         for source in sources:
             caps = store.db.execute("SELECT * FROM captures WHERE source=? AND text_artifact IS NOT NULL AND state!='failed' ORDER BY CASE level WHEN 'direct_http' THEN 0 WHEN 'provider_extract' THEN 1 ELSE 2 END,acquired DESC", (source[0],)).fetchall()
@@ -382,10 +438,34 @@ def queue_extraction(store, topic="all", level="best", max_chunks=0):
             for index, (start, end, chunk) in enumerate(chunks(text)):
                 if max_chunks and index >= max_chunks:
                     break
-                aid = store.put(chunk)
-                jid = ident("extract", t["id"], t["payload"], cap["id"], index, aid, PROMPT_VERSION, MODEL)
-                store.db.execute("INSERT OR IGNORE INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version) VALUES (?,?,?,?,?,?)", (jid, t["id"], cap["id"], index, aid, PROMPT_VERSION))
-                count += 1
+                aid = content_address(chunk)[1]
+                key = (cap["id"], index, aid, PROMPT_VERSION, MODEL, digest)
+                yield {"topic": t["id"], "capture": cap["id"], "chunk": index, "text": chunk, "text_artifact": aid,
+                       "job": ident("extract", t["id"], digest, cap["id"], index, aid, PROMPT_VERSION, MODEL),
+                       "context_digest": digest, "new": key not in keys}
+
+
+@exclusive_writer
+def queue_extraction(store, topic="all", level="best", max_chunks=0):
+    """Queue chunks no job covers yet; return how many were added.
+
+    A job is the same work while its topic, capture, chunk text, prompt version, model
+    and request context (``context_identity``) are unchanged. Search definitions are not
+    part of that, so editing them never re-queues a corpus.
+    """
+    count = 0
+    identity = "INSERT OR IGNORE INTO extraction_identities VALUES (?,?,?,?,?,?,?,?,?)"
+    for entry in plan_extraction(store, topic, level, max_chunks):
+        if "legacy" in entry:
+            store.db.execute("INSERT OR IGNORE INTO extraction_contexts VALUES (?,?,?,?)", (entry["context_digest"], entry["topic"], dumps(entry["context"]), now()))
+            store.db.executemany(identity, [row + ("adopted",) for row in entry["legacy"]])
+            continue
+        if not entry["new"]:
+            continue
+        aid = store.put(entry["text"])
+        store.db.execute("INSERT OR IGNORE INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version) VALUES (?,?,?,?,?,?)", (entry["job"], entry["topic"], entry["capture"], entry["chunk"], aid, PROMPT_VERSION))
+        store.db.execute(identity, (entry["job"], entry["topic"], entry["capture"], entry["chunk"], aid, PROMPT_VERSION, MODEL, entry["context_digest"], "queued"))
+        count += 1
     store.db.commit()
     return count
 
