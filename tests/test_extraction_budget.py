@@ -16,7 +16,7 @@ def queue(tmp_path,monkeypatch):
     cid=store.capture(sid,'direct_http',b'source','source text')
     for i in range(3):
         store.db.execute('''INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version,state,attempts)
-            VALUES (?,'topic',?,?,?,'fixture',?,?)''',(str(i),cid,i,store.put('source text '+str(i)),
+            VALUES (?,'topic',?,?,?,?,?,?)''',(str(i),cid,i,store.put('source text '+str(i)),core.PROMPT_VERSION,
                 'failed' if i==0 else 'queued',1 if i==0 else 0))
     store.db.commit();return store
 
@@ -165,7 +165,7 @@ def test_triage_defers_duplicates_datasets_and_short_text_reversibly(tmp_path, m
                              '{"row_count": 3, "parquet": "storage/tables/x.parquet"}'))
         jid='job_'+url[-1]
         store.db.execute('''INSERT INTO extraction_jobs(id,topic,capture,chunk,text_artifact,prompt_version,state)
-            VALUES (?,'topic',?,0,?,'fixture',?)''',(jid,cid,store.put(text),state))
+            VALUES (?,'topic',?,0,?,?,?)''',(jid,cid,store.put(text),core.PROMPT_VERSION,state))
         return jid
     official=job('https://oge.gov/a', body, state='succeeded')
     mirror=job('https://cnbc.com/b', '  '+body.replace(' ', '  '))

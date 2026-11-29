@@ -162,6 +162,11 @@ class Store:
             topic = json.loads(path.read_text())
             from .topic_config import resolve
             resolve(topic)  # reject a malformed ``collection`` block before storing it
+            previous = self.db.execute("SELECT payload FROM topics WHERE id=?", (topic["slug"],)).fetchone()
+            if previous and context_identity(json.loads(previous[0])) != context_identity(topic):
+                # Preserve the catalog's last known baseline before replacing its topic.
+                for entry, _ in extraction_baselines(self, topic["slug"]):
+                    save_extraction_baseline(self.db, entry)
             self.db.execute("INSERT INTO topics VALUES (?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", (topic["slug"], dumps(topic)))
             for query in topic.get("searches", []):
                 qid = ident("search", topic["slug"], query)
@@ -633,17 +638,42 @@ def known_extractions(db, topic, digest):
     return keys, legacy
 
 
+def extraction_baselines(store, topic):
+    topics = store.db.execute("SELECT * FROM topics" + (" WHERE id=?" if topic != "all" else ""), (() if topic == "all" else (topic,))).fetchall()
+    for t in topics:
+        digest, context = context_identity(json.loads(t["payload"]))
+        keys, legacy = known_extractions(store.db, t["id"], digest)
+        yield {"topic": t["id"], "context_digest": digest, "context": context, "legacy": legacy}, keys
+
+
+def save_extraction_baseline(db, entry):
+    db.execute("INSERT OR IGNORE INTO extraction_contexts VALUES (?,?,?,?)",
+               (entry["context_digest"], entry["topic"], dumps(entry["context"]), now()))
+    db.executemany("INSERT INTO extraction_identities VALUES (?,?,?,?,?,?,?,?,?)",
+                   (row + ("adopted",) for row in entry["legacy"]))
+
+
+@exclusive_writer
+def adopt_extractions(store, topic="all"):
+    """Record existing roots against the catalog topic without creating jobs or reading captures."""
+    counts = {}
+    with store.db:
+        for entry, _ in extraction_baselines(store, topic):
+            save_extraction_baseline(store.db, entry)
+            counts[entry["topic"]] = len(entry["legacy"])
+    return counts
+
+
 def plan_extraction(store, topic="all", level="best", max_chunks=0):
     """Yield every chunk a queue run considers, marking those no existing job covers.
 
     Reads only: ``store`` needs ``db`` and ``read`` (a ``triage.CatalogReader`` works).
     """
-    topics = store.db.execute("SELECT * FROM topics" + (" WHERE id=?" if topic != "all" else ""), (() if topic == "all" else (topic,))).fetchall()
-    for t in topics:
-        digest, context = context_identity(json.loads(t["payload"]))
-        keys, legacy = known_extractions(store.db, t["id"], digest)
-        yield {"topic": t["id"], "context_digest": digest, "context": context, "legacy": legacy}
-        sources = store.db.execute("SELECT DISTINCT source FROM topic_sources WHERE topic=?", (t["id"],)).fetchall()
+    for entry, keys in extraction_baselines(store, topic):
+        yield entry
+        topic_id = entry["topic"]
+        digest = entry["context_digest"]
+        sources = store.db.execute("SELECT DISTINCT source FROM topic_sources WHERE topic=?", (topic_id,)).fetchall()
         for source in sources:
             caps = store.db.execute("SELECT * FROM captures WHERE source=? AND text_artifact IS NOT NULL AND state!='failed' ORDER BY CASE level WHEN 'direct_http' THEN 0 WHEN 'provider_extract' THEN 1 ELSE 2 END,acquired DESC", (source[0],)).fetchall()
             if not caps:
@@ -657,8 +687,8 @@ def plan_extraction(store, topic="all", level="best", max_chunks=0):
                     break
                 aid = content_address(chunk)[1]
                 key = (cap["id"], index, aid, PROMPT_VERSION, MODEL, digest)
-                yield {"topic": t["id"], "capture": cap["id"], "chunk": index, "text": chunk, "text_artifact": aid,
-                       "job": ident("extract", t["id"], digest, cap["id"], index, aid, PROMPT_VERSION, MODEL),
+                yield {"topic": topic_id, "capture": cap["id"], "chunk": index, "text": chunk, "text_artifact": aid,
+                       "job": ident("extract", topic_id, digest, cap["id"], index, aid, PROMPT_VERSION, MODEL),
                        "context_digest": digest, "new": key not in keys}
 
 
@@ -674,8 +704,7 @@ def queue_extraction(store, topic="all", level="best", max_chunks=0):
     identity = "INSERT OR IGNORE INTO extraction_identities VALUES (?,?,?,?,?,?,?,?,?)"
     for entry in plan_extraction(store, topic, level, max_chunks):
         if "legacy" in entry:
-            store.db.execute("INSERT OR IGNORE INTO extraction_contexts VALUES (?,?,?,?)", (entry["context_digest"], entry["topic"], dumps(entry["context"]), now()))
-            store.db.executemany(identity, [row + ("adopted",) for row in entry["legacy"]])
+            save_extraction_baseline(store.db, entry)
             continue
         if not entry["new"]:
             continue

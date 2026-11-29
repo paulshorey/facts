@@ -266,3 +266,38 @@ def test_multipart_part_size_grows_to_stay_within_the_part_limit():
     from facts import artifact_store
     size=5*1024**4
     assert -(-size//max(artifact_store.MULTIPART_PART_SIZE,-(-size//artifact_store.MULTIPART_MAX_PARTS)))<=artifact_store.MULTIPART_MAX_PARTS
+
+
+def test_interrupt_during_deliver_aborts_active_upload(corpus, tmp_path, small_parts, monkeypatch, capsys):
+    from threading import Event
+    from facts.artifact_store import MissingObject, delivery_stop
+
+    bundle = tmp_path / "bundle"
+    snapshot = handoff.backup(corpus, bundle)["snapshot"]
+    started = Event()
+    aborted = []
+
+    def missing(key):
+        raise MissingObject(key)
+
+    def in_flight_part(**request):
+        started.set()
+        assert delivery_stop.get().wait(5), "worker never saw the coordinator's interrupt"
+        return {"ETag": "part"}
+
+    def interrupt(futures):
+        assert started.wait(5)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(small_parts, "open", missing)
+    monkeypatch.setattr(small_parts.client, "create_multipart_upload", lambda **request: {"UploadId": "this-upload"})
+    monkeypatch.setattr(small_parts.client, "upload_part", in_flight_part)
+    monkeypatch.setattr(small_parts.client, "abort_multipart_upload", lambda **request: aborted.append(request))
+    monkeypatch.setattr(small_parts.client, "complete_multipart_upload", lambda **request: pytest.fail("completed after interrupt"))
+    monkeypatch.setattr(handoff, "as_completed", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        handoff.deliver(bundle, snapshot, small_parts, workers=1)
+    event = json.loads(capsys.readouterr().err)
+    assert aborted == [{"Bucket": small_parts.bucket, "Key": small_parts.key(event["multipart_key"]),
+                        "UploadId": event["upload_id"]}]
+    assert not (bundle / "receipts").exists()

@@ -173,9 +173,26 @@ search families, or moving `date_to`, therefore queues nothing for chunks that
 already have a job. Changing `title`, `request`, `date_from` or `languages` is a new
 context and queues every current chunk again, bounded as always by `--limit` and
 `--max-cost-usd`. Each job's identity is stored in `extraction_identities`, and
-each context in `extraction_contexts`. Jobs queued before identities were stored
-are adopted on the next queue run with the context current at that time; their
-IDs and item IDs do not change.
+each context in `extraction_contexts`.
+
+Run `facts adopt-extractions` once on the primary checkout to record legacy
+top-level jobs against the topic payloads already in the catalog. It reports the
+count adopted per topic and can be rerun. It creates zero extraction jobs and
+makes zero provider calls. Adoption records the context observed at migration.
+An edit to a model-facing topic field also adopts any remaining legacy jobs for
+that topic before replacing the saved payload.
+
+Every normalize run, including `--existing-only` and `--retry-failed`, selects
+jobs whose root matches the current topic context, model and prompt version.
+Split children inherit eligibility through their parent's recorded split. Equivalent
+legacy roots and their matching split parts share the two-attempt limit. A failed
+copy requires an explicit retry. A running, completed or triage-deferred copy
+covers that work. Incomplete or conflicting split histories are recorded on the
+parent for reconciliation while other jobs remain eligible. An
+older queued or failed row retains its ID, state, and evidence. Its first
+exclusion is recorded in a `dispatch_identity` attempt. Reverting the context
+allows eligible work for that identity to resume. The job limit counts eligible
+jobs. Adoption and selection run under the collector's writer lock.
 
 The SQLite catalog remains the local collection journal; the dedicated development
 PostgreSQL database receives explicit verified mirror imports. Supported mutating
@@ -587,9 +604,49 @@ but not for multipart completion, and neither provider documents a single-reques
 size limit. A November 28, 2026 test under a scratch prefix observed the bucket
 refuse a conditional multipart completion over an existing key with 412 and keep
 the original bytes, and reject a part whose MD5 did not match. That is observed
-behavior, not a provider guarantee. An interrupted process can leave unfinished
-parts that the bucket has no lifecycle rule to expire; list and abort them with
-`list_multipart_uploads` if a large delivery was killed.
+behavior, not a provider guarantee.
+
+Ctrl-C or a delivery error signals the other workers to stop. They finish the
+in-flight network request and abort their own incomplete multipart uploads at the
+next part boundary. A completed upload can be verified and reused on the next
+delivery. Successful delivery still requires a verified manifest and receipt.
+
+**Recovering a hard-killed upload.** Save private delivery stderr when running
+a large transfer. Each multipart start logs its relative `multipart_key` and
+provider `upload_id`. If the process was killed, confirm it has exited. Connect
+to the same configured bucket and prefix with the project's Python environment.
+Set `key` and `upload_id` below from a single start record. The check matches
+both values and touches only that upload.
+
+```python
+from dotenv import load_dotenv
+from facts.artifact_store import S3Store
+
+load_dotenv(".env.facts-dev", override=True)
+key = "<multipart_key from the start record>"
+upload_id = "<upload_id from the same record>"
+store = S3Store()
+target = {"Bucket": store.bucket, "Key": store.key(key)}
+
+def pending():
+    pages = store.client.get_paginator("list_multipart_uploads").paginate(
+        Bucket=store.bucket, Prefix=target["Key"])
+    return any(u["Key"] == target["Key"] and u["UploadId"] == upload_id
+               for page in pages for u in page.get("Uploads", []))
+
+if pending():
+    store.client.abort_multipart_upload(**target, UploadId=upload_id)
+assert not pending()
+```
+
+A kill or lost create response can leave an upload whose ID never reached stderr.
+The bucket has no expiry rule for unfinished uploads. To inventory them, paginate
+`list_multipart_uploads` with `Bucket=store.bucket` and `Prefix=store.prefix + "/"`;
+record each full key, upload ID and initiation time. For an unlogged ID, establish
+which writer created it from delivery records or provider logs. Confirm that writer
+has stopped. Set `key` to the listed key with the configured prefix and its
+following slash removed, use the listed upload ID, and verify removal as above.
+If ownership is unclear, retain the upload while reconciling it with other writers.
 
 Both commands print the messages this project wrote, such as a changed source file
 or a mismatched receipt. Errors from drivers (PostgreSQL, S3, the filesystem) can
@@ -634,6 +691,18 @@ free; it deletes nothing unless `--apply` is given:
 .venv/bin/facts-handoff prune --keep-last 3 --keep-exports 2 --keep '<snapshot-sha256>'
 .venv/bin/facts-handoff prune --keep-last 3 --keep-exports 2 --keep '<snapshot-sha256>' --apply
 ```
+
+For the first live prune, use `--keep-last 2`. Keep delivery receipts and legacy
+`storage/backups`. Inventory PostgreSQL receipts from any separate restore roots
+and add each referenced snapshot that exists in this bundle with `--keep`.
+Before approving deletion, drill recovery of a current snapshot using the
+delivery, receive, isolated restore and audit commands above. Check both
+extraction identity tables in its catalog fingerprint, and open a candidate
+organized export in the restored tree and compare its files with their manifest
+hashes. If the report cites another kept snapshot for the export, restore that
+snapshot for the comparison. Review the fresh report with the chosen pins, then
+use those same options for an approved apply. Read back the prune journal and
+rerun the report to verify the result.
 
 A handoff snapshot is always kept when it is among the newest `--keep-last`
 (default 1), is named by `latest.json`, has a delivery receipt or repair record
